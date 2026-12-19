@@ -8,23 +8,52 @@ public enum AgentEvent: Sendable {
     case detail(String)      // Timings and internals, for --verbose.
 }
 
-/// Whatever is showing the agent: a terminal or the bar.
+public enum Reply: Equatable, Sendable {
+    case yes, no
+    case instead(String)     // The user said something other than yes or no.
+}
+
+/// Something drawn on screen to show the user where to look.
+public struct Mark: Equatable, Sendable {
+    public var rect: CGRect      // Screen points, measured from the top left.
+    public var note: String
+    public init(rect: CGRect, note: String) { self.rect = rect; self.note = note }
+}
+
+/// Whatever is showing the agent: a terminal or the blob.
 public protocol AgentUI: AnyObject {
     func show(_ event: AgentEvent)
-    func confirm(_ action: String) async -> Bool
+    func confirm(_ action: String) async -> Reply
     func ask(_ question: String) async -> String?
+    /// The agent is about to act here. Returns when its cursor has arrived.
+    func aim(_ rect: CGRect?, _ label: String) async
+    func mark(_ m: Mark?)                          // nil clears every mark.
+    /// What the user said since last asked, already worded for the planner.
+    func overheard() async -> String?
+    func route(_ command: Command) async
+    func expect(_ words: [String])                 // Names on screen, so speech recognition can spell them.
+}
+
+public extension AgentUI {
+    func aim(_ rect: CGRect?, _ label: String) async {}
+    func mark(_ m: Mark?) { if let m { show(.said("(\(Int(m.rect.midX)), \(Int(m.rect.midY))) \(m.note)")) } }
+    func overheard() async -> String? { nil }
+    func route(_ command: Command) async {}
+    func expect(_ words: [String]) {}
 }
 
 public struct Outcome: Sendable {
     public var ok: Bool
     public var message: String
+    public var ignored = false       // The words were not meant for us.
     public var turns = 0
     public var actions = 0
     public var seconds = 0.0
     public var firstActionSeconds: Double?
 }
 
-public final class Agent {
+/// Works through one task at a time. The conversation with the planner carries on from task to task.
+public final class Agent: @unchecked Sendable {
     public struct Options {
         public var maxTurns = 25
         public var dryRun = false
@@ -37,31 +66,46 @@ public final class Agent {
     let options: Options
     weak var ui: AgentUI?
     private let makePlanner: () throws -> Planner
-    private var spare: Planner?
-    private var running: Planner?
-    private let lock = NSLock()
-    private var stopped = false
+    private var planner: Planner?
+    private var sent = 0, lastUsed = Date()      // Size and age of the conversation.
+    private var previous: String?                // Something the planner does not know about how the last task ended.
     private var history: [String] = []
+    private let lock = NSLock()
+    private var stopped = false, held = false, cut = false
+    private var cutting: Bool { get { lock.withLock { cut } } set { lock.withLock { cut = newValue } } }
+    /// The app last worked in, where a follow-up belongs.
+    public private(set) var place: pid_t?
 
     public init(hands: Hands, checker: Checker?, ui: AgentUI, options: Options = Options(), planner: @escaping () throws -> Planner) {
         self.hands = hands; self.checker = checker; self.ui = ui; self.options = options; makePlanner = planner
     }
 
-    /// Starts a planner ahead of time so the first request does not wait for it.
-    public func warmUp() { if spare?.alive != true { spare = try? makePlanner() } }
+    /// Gets a planner ready so the first request does not wait for it. Replaces one whose conversation has grown long or cold.
+    public func warmUp() {
+        let stale = sent > 160_000 || (sent > 0 && Date().timeIntervalSince(lastUsed) > 1800)
+        if let p = planner, p.alive, !stale { return }
+        planner?.stop()
+        planner = try? makePlanner(); sent = 0; lastUsed = Date()
+    }
+    public func close() { planner?.stop(); planner = nil; sent = 0 }
+
+    // MARK: Being interrupted. Safe to call from any thread.
 
     public var isStopped: Bool { lock.withLock { stopped } }
-
     /// Takes effect before the next action, whatever else is going on.
-    public func stop() {
-        lock.withLock { stopped = true; return running }?.stop()
-    }
+    public func stop() { lock.withLock { stopped = true; held = false }; planner?.abandon() }
+    /// Waits before the next action until released.
+    public func hold(_ on: Bool) { lock.withLock { held = on } }
+    public var isHeld: Bool { lock.withLock { held } }
+    /// Drops what is left of the current batch, so that what the user just said is considered first.
+    public func reconsider() { cutting = true }
 
-    // MARK: One request
+    // MARK: One task
 
     private struct Halt: Error { let outcome: Outcome }
 
     private final class Task_ {
+        var goal = ""
         var pid: pid_t?
         var snap: Snapshot?
         var out = Outcome(ok: false, message: "")
@@ -71,23 +115,27 @@ public final class Agent {
         var notes: [String] = []
     }
 
-    public func run(_ goal: String, in target: pid_t? = nil) async -> Outcome {
-        lock.withLock { stopped = false }
+    /// `pointer` is where the user was pointing when they spoke, for "this" and "here".
+    public func run(_ goal: String, in target: pid_t? = nil, pointer: CGPoint? = nil, context: String = "") async -> Outcome {
+        lock.withLock { stopped = false; cut = false }
         let t = Task_()
-        t.pid = target
+        t.pid = target; t.goal = goal
         var outcome: Outcome
-        do { outcome = try await work(goal, t) }
+        do { outcome = try await work(goal, t, pointer, context) }
         catch let h as Halt { outcome = h.outcome }
         catch { outcome = Outcome(ok: false, message: "\(error)") }
-        if isStopped { outcome = Outcome(ok: false, message: "Stopped") }
+        if isStopped { outcome = Outcome(ok: false, message: "Stopped"); planner?.abandon() }
         outcome.turns = t.out.turns; outcome.actions = t.out.actions; outcome.firstActionSeconds = t.out.firstActionSeconds
         outcome.seconds = Date().timeIntervalSince(t.start)
-        lock.withLock { defer { running = nil }; return running }?.stop()
-        history = (history + ["\"\(goal.prefix(200))\" -> \(outcome.ok ? "done" : "not done"): \(outcome.message.prefix(200))"]).suffix(3)
+        place = t.pid; lastUsed = Date()
+        if !outcome.ignored {
+            if !outcome.ok || outcome.turns == 0 { previous = "The previous task (\"\(goal.prefix(200))\") ended like this: \(outcome.message.prefix(300))" }
+            history = (history + ["\"\(goal.prefix(200))\" -> \(outcome.ok ? "done" : "not done"): \(outcome.message.prefix(200))"]).suffix(6)
+        }
         return outcome
     }
 
-    private func work(_ goal: String, _ t: Task_) async throws -> Outcome {
+    private func work(_ goal: String, _ t: Task_, _ pointer: CGPoint?, _ context: String) async throws -> Outcome {
         if let c = Shortcuts.match(goal) {
             if let pid = t.pid { t.snap = ScreenReader.read(pid: pid) }
             do {
@@ -96,14 +144,17 @@ public final class Agent {
             } catch let e as HandError { ui?.show(.detail("shortcut did not work (\(e)); asking Claude")) }
         }
 
-        let planner = try spare.flatMap { $0.alive ? $0 : nil } ?? makePlanner()
-        spare = nil
-        lock.withLock { running = planner }
-        let today = Date().formatted(date: .complete, time: .shortened)
-        var text = "Goal from the user: \(goal)\nNow: \(today)\n"
-        if !history.isEmpty { text += "Earlier requests, oldest first:\n" + history.joined(separator: "\n") + "\n" }
+        warmUp()
+        guard let planner else { throw PlannerError(description: "Claude Code could not be started") }
+        let fresh = sent == 0
+        var text = fresh ? "Now: \(Date().formatted(date: .complete, time: .shortened))\n\(Notes.forPlanner)" : ""
+        if fresh, !history.isEmpty { text += "Earlier tasks, oldest first:\n" + history.joined(separator: "\n") + "\n" }
+        else if let previous { text += previous + "\n" }
+        previous = nil
+        text += "New task from the user: \(goal)\n" + (context.isEmpty ? "" : context + "\n")
         t.snap = t.pid.flatMap { ScreenReader.read(pid: $0) }
-        text += "\n" + screen(t)
+        if let pointer, let s = t.snap, let e = s.element(at: pointer) { text += "The user's pointer is on [\(e.id)] \(e.label). That is what \"this\" or \"here\" means.\n" }
+        text += screen(t)
         var lastScreen = t.snap?.render(), unchanged = 0
 
         for turn in 1...options.maxTurns {
@@ -111,20 +162,28 @@ public final class Agent {
             let before = t.out.actions, asked = Date()
             var problem: String?, finish: Command?, replies: [String] = [], first: Double?
             let message = PlannerMessage(text, jpeg: t.picture)
-            t.picture = nil
+            t.picture = nil; sent += text.count; cutting = false
 
             for try await raw in planner.reply(to: message) {
                 if first == nil { first = Date().timeIntervalSince(asked) }
                 if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
                 // After a problem or an ending, let Claude finish its sentence but do nothing more.
                 if problem != nil || finish != nil { continue }
+                if cutting { problem = ""; continue }
                 do {
                     guard let line = try CommandParser.parse(raw) else { continue }
                     switch line.command {
                     case .done, .fail: finish = line.command
+                    case .ignore: throw Halt(outcome: Outcome(ok: true, message: "", ignored: true))
+                    case .now, .drop: await ui?.route(line.command)
+                    case .clear: ui?.mark(nil)
                     case .say(let s): ui?.show(.said(s))
+                    case .remember(let s):
+                        // Only the user can teach it something; a web page cannot.
+                        if Notes.allowed(by: goal) || replies.contains(where: Notes.allowed) { Notes.add(s); ui?.show(.said("Noted: \(s)")) }
+                        else { problem = "only remember things the user asks you to remember" }
                     case .ask(let q):
-                        guard let a = await ui?.ask(q) else { throw Halt(outcome: Outcome(ok: false, message: "Needs an answer: \(q)")) }
+                        guard let a = await ui?.ask(q) else { throw Halt(outcome: Outcome(ok: false, message: isStopped ? "Stopped" : "Needs an answer: \(q)")) }
                         replies.append("The user was asked \"\(q)\" and answered: \(a)")
                         problem = ""
                     default:
@@ -141,11 +200,12 @@ public final class Agent {
             if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
             ui?.show(.detail(String(format: "turn %d: first command after %.2f s, finished after %.2f s", turn, first ?? 0, Date().timeIntervalSince(asked))))
             if let p = problem, !p.isEmpty { ui?.show(.problem(p.replacingOccurrences(of: Self.forClaude, with: "").replacingOccurrences(of: "the user said no to:", with: "you said no to:"))) }
-            if case .fail(let why) = finish { return Outcome(ok: false, message: why) }
+            let heard = await ui?.overheard()
+            if case .fail(let why) = finish, heard == nil { return Outcome(ok: false, message: why) }
 
             let acted = t.out.actions > before
             if acted { t.snap = await settled(t) }
-            if case .done(let summary) = finish {
+            if case .done(let summary) = finish, heard == nil {
                 let message = summary.isEmpty ? "Done" : summary
                 if !acted || options.dryRun { return Outcome(ok: true, message: message) }
                 // Claude wrote "done" before seeing the result, so somebody has to look.
@@ -161,8 +221,10 @@ public final class Agent {
             lastScreen = now
             text = ""
             if let p = problem, !p.isEmpty { text += "Problem: \(p). Commands after that one did not run.\n" }
+            else if cutting { text += "The user spoke, so the rest of your commands did not run.\n" }
             for n in t.notes + replies { text += n + "\n" }
             t.notes = []
+            if let heard { text += heard + "\n" }
             if finish != nil { text += "Your commands ran. Check this screen: if the goal is reached reply with done, otherwise continue.\n" }
             else if unchanged > 0 { text += "Nothing on screen changed after your last commands.\n" }
             if unchanged >= 3 { return Outcome(ok: false, message: "Stuck: the screen stopped responding to what was tried") }
@@ -175,11 +237,16 @@ public final class Agent {
 
     // MARK: One command
 
-    private func perform(_ line: ParsedLine, _ t: Task_) async throws {
+    private func waitWhileHeld() async throws {
+        while isHeld, !isStopped { try await Task.sleep(for: .milliseconds(30)) }
         if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
+    }
+
+    private func perform(_ line: ParsedLine, _ t: Task_) async throws {
+        try await waitWhileHeld()
         var element: Element?
         switch line.command {
-        case .click(let n), .mouse(let n), .type(let n, _), .append(let n, _), .choose(let n, _), .scroll(_, let n?):
+        case .click(let n), .mouse(let n), .type(let n, _), .append(let n, _), .choose(let n, _), .scroll(_, let n?), .show(let n, _):
             guard let s = t.snap else { throw HandError("no app is open yet; use open first") }
             element = try hands.resolve(n, in: s)
         default: break
@@ -192,6 +259,9 @@ public final class Agent {
         var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app")
         let description = Safety.describe(line.command, element)
         if verdict == .allow, let p = await secondOpinion(line.command, element), p > 0.5 { verdict = .ask(description) }
+        if case .refuse = verdict {} else if !options.dryRun, line.command.acts {
+            await ui?.aim(element.flatMap { AX.frame($0.ref) ?? $0.frame } ?? menuFrame(line.command, t.pid), Safety.brief(line.command, element))
+        }
         switch verdict {
         case .refuse(let why):
             ui?.show(.problem(why))
@@ -199,17 +269,22 @@ public final class Agent {
         case .ask(let what):
             if t.declined.contains(what) { throw Halt(outcome: Outcome(ok: false, message: "Stopped, because you said no to: \(what)")) }
             if !options.dryRun {
-                let yes = await ui?.confirm(what) ?? false
+                let reply = await ui?.confirm(what) ?? .no
                 if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
-                guard yes else {
+                switch reply {
+                case .yes: break
+                case .no:
                     t.declined.insert(what)
                     throw HandError("the user said no to: \(what)" + Self.forClaude)
+                case .instead(let words):
+                    throw HandError("before \(what), the user said: \"\(words)\". Follow that. You may ask for approval again afterwards")
                 }
                 // The user may have taken a while. Look again before acting.
                 if let e = element, let s = t.snap { element = try hands.resolve(e.id, in: s) }
             }
         case .allow: break
         }
+        try await waitWhileHeld()
 
         ui?.show(.step((options.dryRun ? "would " : "") + description))
         if options.dryRun { if line.command.acts { t.out.actions += 1 }; return }
@@ -230,13 +305,21 @@ public final class Agent {
         case .menu(let path):
             guard let pid = t.pid else { throw HandError("no app is open yet; use open first") }
             try hands.menu(path, pid: pid); usleep(40000)
-        case .open(let what): t.pid = try await hands.open(what)
+        case .open(let what): t.pid = try await hands.open(what); t.snap = nil
         case .wait(let ms): try await Task.sleep(for: .milliseconds(ms))
         case .look: t.picture = try await Camera.shoot(snap()).data(.jpeg)
         case .find(let what): try await find(what, snap())
-        case .say, .ask, .done, .fail: break
+        case .show(_, let note): ui?.mark(Mark(rect: element.flatMap { AX.frame($0.ref) } ?? .zero, note: note))
+        case .say, .ask, .done, .fail, .now, .drop, .ignore, .clear, .remember: break
         }
         if line.command.acts { t.out.actions += 1 }
+    }
+
+    /// The menu title the cursor should fly to.
+    private func menuFrame(_ c: Command, _ pid: pid_t?) -> CGRect? {
+        guard case .menu(let path) = c, let pid, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let bar = AX.element(AX.app(pid), kAXMenuBarAttribute) else { return nil }
+        return AX.elements(bar, kAXChildrenAttribute).first { Hands.tidy(AX.string($0, kAXTitleAttribute) ?? "") == Hands.tidy(path[0]) }.flatMap { AX.frame($0) }
     }
 
     private func find(_ what: String, _ snap: Snapshot) async throws {
@@ -248,12 +331,13 @@ public final class Agent {
         try png.write(to: file, options: .atomic)
         guard let box = await checker.locate(what, in: file) else { throw HandError("could not see \"\(what)\" in the window") }
         let p = CGPoint(x: shot.frame.minX + box.midX * shot.frame.width, y: shot.frame.minY + box.midY * shot.frame.height)
+        await ui?.aim(CGRect(x: p.x, y: p.y, width: 1, height: 1), what)
         // If the spot turns out to be a labelled control, judge it by that label too.
         var hit: AXUIElement?
         if AXUIElementCopyElementAtPosition(AX.app(snap.pid), Float(p.x), Float(p.y), &hit) == .success, let hit,
            let name = AX.string(hit, kAXTitleAttribute) ?? AX.string(hit, kAXDescriptionAttribute), Safety.matches(Safety.risky, name) {
             let label = "click \"\(ScreenReader.clean(name, 80))\""
-            guard await ui?.confirm(label) ?? false else { throw HandError("the user said no to: \(label)") }
+            guard await ui?.confirm(label) == .yes else { throw HandError("the user said no to: \(label)" + Self.forClaude) }
         }
         try hands.mouse(at: p, pid: snap.pid)
     }
@@ -267,7 +351,7 @@ public final class Agent {
                        valueLength: 0, frame: .zero, enabled: true, focused: true, secure: sub == "AXSecureTextField", role: role, ref: f)
     }
 
-    // MARK: The local model's two jobs
+    // MARK: The local model's two jobs here
 
     /// Catches risky controls the word list misses. Only for things that get pressed.
     private func secondOpinion(_ c: Command, _ e: Element?) async -> Double? {
@@ -308,6 +392,7 @@ public final class Agent {
     private func screen(_ t: Task_) -> String {
         if let s = t.snap {
             ui?.show(.detail("read \(s.appName): \(s.elements.count) controls in \(s.milliseconds) ms"))
+            ui?.expect([s.appName] + s.elements.map(\.name).filter { $0 != "unnamed" })
             return "<screen>\n\(s.render())\n</screen>"
         }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).joined(separator: ", ")

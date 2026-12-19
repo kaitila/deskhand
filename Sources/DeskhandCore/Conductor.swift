@@ -1,0 +1,330 @@
+import AppKit
+
+/// One thing the user asked for.
+public struct Job: Identifiable, Equatable, Sendable {
+    public enum State: Sendable { case waiting, doing, done, failed, dropped }
+    public let id: Int
+    public var text: String
+    public var state = State.waiting
+    public var said = Date()
+    public var ended: Date?
+    var target: pid_t?
+    var pointer: CGPoint?
+    var follows = false      // Said while something was going on, so it belongs wherever that ended up.
+    var mentioned = false    // The planner has been told about it.
+    public init(id: Int, text: String) { self.id = id; self.text = text }
+}
+
+public enum Mood: Equatable, Sendable {
+    case idle, working, paused
+    case confirming(String)
+    case asking(String)
+}
+
+/// The blob, or a terminal. Always called on the main thread.
+@MainActor
+public protocol Stage: AnyObject {
+    func changed(_ jobs: [Job], _ mood: Mood)
+    /// A short bubble. Important ones stay longer.
+    func bubble(_ text: String, important: Bool)
+    func step(_ text: String)
+    func detail(_ text: String)
+    func aim(_ rect: CGRect?, _ label: String) async
+    func marks(_ marks: [Mark])
+    func expect(_ words: [String])
+}
+
+/// Turns a running conversation into a stack of tasks, and keeps working through it while the user talks.
+@MainActor
+public final class Conductor: AgentUI {
+    public private(set) var jobs: [Job] = [] { didSet { if jobs != oldValue { stage?.changed(jobs, mood) } } }
+    public private(set) var mood = Mood.idle { didSet { if mood != oldValue { stage?.changed(jobs, mood) } } }
+    public weak var stage: Stage?
+    /// Where the user is, when they are not following up on something.
+    public var whereabouts: () -> (app: pid_t?, pointer: CGPoint?) = { (nil, nil) }
+    public private(set) var lastActivity = Date()
+    /// Set when the user asks us to stop listening.
+    public var onSleep: () -> Void = {}
+
+    private var agent: Agent!
+    private var checker: Checker?
+    private var runner: Task<Void, Never>?
+    private var nextID = 1
+    private var marks: [Mark] = []
+    private var confirmation: (id: Int, shown: Date, reply: CheckedContinuation<Reply, Never>)?
+    private var question: (shown: Date, reply: CheckedContinuation<String?, Never>)?
+    private var pausedByUser = false, lastAnswer = Date.distantPast
+
+    public init(hands: Hands, checker: Checker?, options: Agent.Options = .init(), planner: @escaping () throws -> Planner) {
+        self.checker = checker
+        agent = Agent(hands: hands, checker: checker, ui: self, options: options, planner: planner)
+    }
+    public func use(_ c: Checker?) { checker = c; agent.checker = c }
+    public func warmUp() { let a = agent!; Task.detached { if await !self.isWorking { a.warmUp() } } }
+    public func close() { stopEverything(); agent.close() }
+
+    public var current: Job? { jobs.first { $0.state == .doing } }
+    public var waiting: [Job] { jobs.filter { $0.state == .waiting } }
+    public var isWorking: Bool { runner != nil }
+
+    // MARK: Hearing
+
+    /// Words as they are being said. Only used to get out of the way quickly.
+    public func hearing(_ partial: String) {
+        guard isWorking, !pausedByUser else { return }
+        let first = Shortcuts.plain(partial).split(separator: " ").first.map(String.init) ?? partial.lowercased()
+        if ["stop", "wait", "no", "hold", "pause", "actually", "cancel", "don't", "never"].contains(first) { agent.hold(true) }
+    }
+
+    /// The user's pointer or keyboard is busy, or not any more.
+    public func yield(_ on: Bool) { if !pausedByUser { agent.hold(on) } }
+
+    public func heard(_ u: Utterance) async {
+        let words = u.text, plain = Shortcuts.plain(words)
+        defer { if !pausedByUser { agent.hold(false) } }
+        guard !plain.isEmpty || Self.isYes(words) else { return }
+        stage?.detail("heard: \(words)")
+
+        // 1. Words that control us. These never wait for a model.
+        switch Self.control(plain) {
+        case .stop: stopEverything(); stage?.bubble("Stopped", important: false); return
+        case .skip:
+            lastActivity = Date()
+            if current != nil { skip() } else if let w = waiting.last { finish(w.id, .dropped) }
+            return
+        case .pause: if isWorking { pausedByUser = true; agent.hold(true); mood = .paused }; return
+        case .resume where pausedByUser: resume(); return
+        case .sleep: stopEverything(); onSleep(); return
+        case .clear where !marks.isEmpty: clearMarks(); return
+        default: break
+        }
+
+        // 2. An answer we are waiting for.
+        if let c = confirmation {
+            // Speech that started before the question appeared cannot be an answer to it.
+            if Self.isYes(words) || Self.isNo(plain) {
+                if u.began > c.shown { answer(Self.isYes(words) ? .yes : .no) } else { stage?.bubble("Say yes or no", important: true) }
+                return
+            }
+            if await isForUs(words, strict: true) { lastActivity = Date(); answer(.instead(words)) }
+            return
+        }
+        if let q = question, u.began > q.shown { lastActivity = Date(); answerQuestion(words); return }
+
+        // A yes with nothing to approve: the tail of the last answer, or not for us.
+        if Self.isYes(words), Date().timeIntervalSince(lastAnswer) < 4 || !plain.contains("it") { return }
+        // "No, no, no" at what it is doing.
+        if Self.isNo(plain) { if isWorking { skip(); stage?.bubble("Stopped", important: false) }; return }
+
+        // 3. Talk that is not for us stays on this Mac.
+        guard await isForUs(words, strict: false) else { stage?.detail("not for me: \(words)"); return }
+        file(words)
+        if isWorking, Self.soundsLikeCorrection(words) { agent.reconsider() }
+    }
+
+    /// Typing needs no guessing about who it is for.
+    public func typed(_ words: String) async {
+        switch Self.control(Shortcuts.plain(words)) {
+        case .none: break
+        default: await heard(Utterance(words)); return
+        }
+        if confirmation != nil { answer(Self.isYes(words) ? .yes : Self.isNo(Shortcuts.plain(words)) ? .no : .instead(words)); return }
+        if question != nil { answerQuestion(words); return }
+        file(words)
+        if isWorking, Self.soundsLikeCorrection(words) { agent.reconsider() }
+    }
+
+    /// Spoken and checked: adds tasks and gets going.
+    public func file(_ words: String) {
+        lastActivity = Date()
+        let place = whereabouts(), busy = isWorking
+        for (i, part) in Self.split(words).enumerated() {
+            var j = Job(id: nextID, text: part)
+            j.target = place.app; j.pointer = i == 0 ? place.pointer : nil; j.follows = busy || i > 0
+            jobs.append(j)
+            nextID += 1
+        }
+        if jobs.count > 60 { jobs.removeFirst(jobs.count - 60) }
+        work()
+    }
+
+    private func isForUs(_ words: String, strict: Bool) async -> Bool {
+        if Shortcuts.match(words) != nil { return true }
+        guard let checker, let p = await checker.yes("Is this an instruction or question for a computer assistant, rather than talk between people?", about: "Someone says: \"\(words)\"") else { return true }
+        stage?.detail(String(format: "for me? %.0f%%", p * 100))
+        // Kept low on purpose: Claude sorts out the doubtful ones. While working, "Thursday, not Friday" has to get through.
+        return p > (strict ? 0.3 : isWorking ? 0.08 : 0.2)
+    }
+
+    // MARK: Working
+
+    private func work() {
+        guard runner == nil else { return }
+        runner = Task {
+            while let i = jobs.firstIndex(where: { $0.state == .waiting }) {
+                jobs[i].state = .doing; jobs[i].mentioned = true
+                mood = pausedByUser ? .paused : .working
+                let job = jobs[i]
+                if !marks.isEmpty { clearMarks() }
+                let target = job.follows ? agent.place ?? job.target : job.target
+                var context = ""
+                if let t = job.target, t != target, let name = NSRunningApplication(processIdentifier: t)?.localizedName { context += "The user is now looking at \(name). Use open if the task belongs there." }
+                let others = waiting
+                if !others.isEmpty { context += (context.isEmpty ? "" : "\n") + "Waiting after this, do not do them yet: " + others.map { "\($0.id) \"\($0.text)\"" }.joined(separator: ", ") }
+                for o in others { if let k = jobs.firstIndex(where: { $0.id == o.id }) { jobs[k].mentioned = true } }
+                let agent = agent!
+                let r = await Task.detached { await agent.run(job.text, in: target, pointer: job.follows ? nil : job.pointer, context: context) }.value
+                if let k = jobs.firstIndex(where: { $0.id == job.id }), jobs[k].state == .doing { finish(job.id, r.ignored ? .dropped : r.ok ? .done : .failed) }
+                if !r.ignored, r.message != "Stopped" { stage?.bubble(r.message, important: !r.ok || r.actions == 0) }
+                stage?.detail(String(format: "task %d: %d actions, %d turns, first action after %.2f s, %.2f s in total", job.id, r.actions, r.turns, r.firstActionSeconds ?? 0, r.seconds))
+                lastActivity = Date()
+            }
+            runner = nil; mood = .idle
+            warmUp()
+        }
+    }
+
+    private func finish(_ id: Int, _ state: Job.State) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        jobs[i].state = state; jobs[i].ended = Date()
+    }
+
+    // MARK: Controls
+
+    public func stopEverything() {
+        for w in waiting { finish(w.id, .dropped) }
+        skip()
+        clearMarks()
+    }
+    public func skip() {
+        pausedByUser = false
+        if current != nil { agent.stop() }
+        if confirmation != nil { answer(.no) }
+        if question != nil { answerQuestion(nil) }
+    }
+    public func resume() { pausedByUser = false; agent.hold(false); mood = isWorking ? .working : .idle }
+    public func clearMarks() { marks = []; stage?.marks([]) }
+
+    public func answer(_ r: Reply) {
+        guard let c = confirmation else { return }
+        confirmation = nil; lastAnswer = Date(); mood = pausedByUser ? .paused : .working
+        c.reply.resume(returning: r)
+    }
+    public func answerQuestion(_ s: String?) {
+        guard let q = question else { return }
+        question = nil; mood = pausedByUser ? .paused : .working
+        q.reply.resume(returning: s)
+    }
+
+    // MARK: AgentUI
+
+    nonisolated public func show(_ event: AgentEvent) {
+        DispatchQueue.main.async {
+            switch event {
+            case .step(let s): self.stage?.step(s)
+            case .problem(let s): self.stage?.step("! " + s)
+            case .said(let s): self.stage?.bubble(s, important: true)
+            case .detail(let s): self.stage?.detail(s)
+            }
+        }
+    }
+    public func confirm(_ action: String) async -> Reply {
+        if agent.isStopped { return .no }
+        nextID += 1
+        let id = nextID
+        // Nobody answering means no.
+        Task { [weak self] in try? await Task.sleep(for: .seconds(90)); if self?.confirmation?.id == id { self?.answer(.no) } }
+        return await withCheckedContinuation { confirmation = (id, Date(), $0); mood = .confirming(action) }
+    }
+    public func ask(_ q: String) async -> String? {
+        if agent.isStopped { return nil }
+        return await withCheckedContinuation { question = (Date(), $0); mood = .asking(q) }
+    }
+    public func aim(_ rect: CGRect?, _ label: String) async { await stage?.aim(rect, label) }
+    nonisolated public func mark(_ m: Mark?) {
+        DispatchQueue.main.async { self.marks = m.map { self.marks + [$0] } ?? []; self.stage?.marks(self.marks) }
+    }
+    nonisolated public func expect(_ words: [String]) { DispatchQueue.main.async { self.stage?.expect(words) } }
+
+    public func overheard() async -> String? {
+        let new = jobs.filter { $0.state == .waiting && !$0.mentioned }
+        guard !new.isEmpty else { return nil }
+        for n in new { if let i = jobs.firstIndex(where: { $0.id == n.id }) { jobs[i].mentioned = true } }
+        return "Meanwhile the user said, as new waiting tasks: " + new.map { "\($0.id) \"\($0.text)\"" }.joined(separator: ", ")
+            + ". Write now N for one that changes, corrects or adds to the task in hand, and act on it; drop N for one that is not for you or cancels a waiting task."
+    }
+    public func route(_ command: Command) async {
+        switch command {
+        case .now(let n), .drop(let n):
+            guard let i = jobs.firstIndex(where: { $0.id == n }), jobs[i].state == .waiting else { return }
+            if case .now = command, let c = jobs.firstIndex(where: { $0.state == .doing }) { jobs[c].text += " — " + jobs[i].text }
+            jobs[i].state = .dropped; jobs[i].ended = Date()
+        default: break
+        }
+    }
+
+    // MARK: Understanding words without a model
+
+    enum Control { case stop, skip, pause, resume, sleep, clear, none }
+    nonisolated static func control(_ plain: String) -> Control {
+        switch plain {
+        case "stop", "stop it", "stop that", "stop everything", "stop stop", "stop stop stop", "cancel everything", "cancel all", "abort", "stop working", "clear the list", "forget everything": .stop
+        case "skip", "skip it", "skip this", "skip that", "skip this one", "never mind", "nevermind", "cancel", "cancel that", "cancel it", "cancel this", "forget it", "forget that", "forget about it", "next task": .skip
+        case "pause", "wait", "wait wait", "hold on", "wait a second", "wait a minute", "one second", "one moment", "hang on": .pause
+        case "continue", "go on", "resume", "carry on", "keep going", "go ahead", "yes", "unpause": .resume
+        case "stop listening", "go to sleep", "turn off", "mute", "goodbye", "good night", "that's all", "that's it thanks": .sleep
+        case "clear", "clear that", "clear the screen", "clear the marks", "remove that", "got it", "done": .clear
+        default: .none
+        }
+    }
+
+    /// Short words that need no more waiting to see if a sentence follows.
+    nonisolated public static func isControl(_ s: String) -> Bool {
+        let p = Shortcuts.plain(s)
+        return control(p) != .none && !["wait", "cancel", "clear", "done", "continue"].contains(p) || isYes(s) || ["nope", "don't send it", "don't do it", "dismiss"].contains(p)
+    }
+
+    /// Only a short, whole, unmistakable yes counts. "Okay" does not; people say it all day.
+    nonisolated static func isYes(_ s: String) -> Bool {
+        let w = words(s)
+        guard (1...6).contains(w.count), w.allSatisfy({ yesWords.contains($0) }) else { return false }
+        let t = " " + w.joined(separator: " ") + " "
+        return [" yes ", " yeah ", " yep ", " yup ", " sure ", " go ahead ", " do it ", " send it ", " confirm ", " confirmed ", " approve ", " approved "].contains { t.contains($0) }
+    }
+    nonisolated private static let yesWords: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "go", "ahead", "do", "it", "send", "that", "confirm", "confirmed", "approve", "approved", "correct", "looks", "good", "and", "now", "thanks"]
+    nonisolated static func isNo(_ plain: String) -> Bool {
+        ["no", "nope", "nah", "don't", "do not", "no don't", "don't do it", "don't do that", "don't send it", "don't send", "no thanks", "no no", "no no no", "not yet", "decline", "deny", "dismiss"].contains(plain)
+    }
+    nonisolated private static func words(_ s: String) -> [String] {
+        s.lowercased().replacingOccurrences(of: "’", with: "'").split { !$0.isLetter && $0 != "'" }.map(String.init)
+    }
+    nonisolated static func soundsLikeCorrection(_ s: String) -> Bool {
+        let w = words(s)
+        guard let f = w.first(where: { !["hey", "oh", "um", "uh", "so", "okay", "ok", "well"].contains($0) }) else { return false }
+        return ["no", "wait", "actually", "not", "don't", "instead", "sorry", "make", "change", "and", "also", "with", "but", "use"].contains(f) || w.last == "instead" || s.lowercased().contains(" instead of ") || s.lowercased().contains("i meant")
+    }
+
+    nonisolated private static let verbs = "open|write|send|reply|respond|go|click|press|scroll|find|search|look|close|save|add|make|create|copy|paste|move|delete|check|show|put|set|select|read|switch|mark|archive|schedule|book|summari[sz]e|start|play|rename|draft|tell me|give me|fill|turn|change|download|upload|type|take|get|compose|email|message"
+    nonisolated private static let breaks = try! NSRegularExpression(
+        pattern: "(?:[.!?;,]\\s+|\\s+)(?=(?:and then|then|after that|and after that|next|finally|and finally|and now)[, ]+(?:please )?(?:\(verbs))\\b)|[.!?;]\\s+(?=(?:now|also|and also|and)[, ]+(?:please )?(?:\(verbs))\\b)", options: .caseInsensitive)
+
+    /// "Open email. Now write to Sam, then scroll down" is three tasks. When in doubt it stays one; Claude can do several things in one task.
+    nonisolated static func split(_ s: String) -> [String] {
+        var parts: [String] = [], from = s.startIndex
+        for m in breaks.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+            guard let r = Range(m.range, in: s) else { continue }
+            parts.append(String(s[from..<r.lowerBound])); from = r.upperBound
+        }
+        parts.append(String(s[from...]))
+        // "Open email. Write to Sam": the first part is instant on its own, so let it be.
+        if let first = parts.first, let stop = first.firstIndex(where: { ".!?".contains($0) }), Shortcuts.match(String(first[..<stop])) != nil {
+            let rest = String(first[first.index(after: stop)...])
+            parts.replaceSubrange(0...0, with: [String(first[..<stop]), rest])
+        }
+        // Likewise "open email and write to Sam".
+        if let first = parts.first, let r = first.range(of: " and ", options: .caseInsensitive), case .open = Shortcuts.match(String(first[..<r.lowerBound])) {
+            parts.replaceSubrange(0...0, with: [String(first[..<r.lowerBound]), String(first[r.upperBound...])])
+        }
+        return parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.contains(where: \.isLetter) }
+    }
+}

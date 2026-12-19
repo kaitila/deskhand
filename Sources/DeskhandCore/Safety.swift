@@ -114,7 +114,27 @@ public enum Safety {
         case .find(let d): "find and click \"\(d)\""
         case .look: "take a screenshot of the window"
         case .wait(let ms): "wait \(ms) ms"
-        case .say(let t), .ask(let t), .done(let t), .fail(let t): t
+        case .show(_, let t): "point at \(what): \(t)"
+        case .say(let t), .ask(let t), .done(let t), .fail(let t), .remember(let t): t
+        case .clear: "clear the marks"
+        case .now, .drop, .ignore: "sort out what was said"
         }
+    }
+
+    /// A few words to carry next to the agent's cursor.
+    static func brief(_ c: Command, _ e: Element?) -> String {
+        let name = e.map { $0.name == "unnamed" ? $0.kind : $0.name } ?? ""
+        let s = switch c {
+        case .click, .mouse: name
+        case .type, .append: "typing"
+        case .choose(_, let o): o
+        case .press(let k): k.replacingOccurrences(of: "cmd", with: "⌘").replacingOccurrences(of: "shift", with: "⇧").replacingOccurrences(of: "opt", with: "⌥").replacingOccurrences(of: "ctrl", with: "⌃").replacingOccurrences(of: "+", with: "")
+        case .scroll: "scrolling"
+        case .menu(let p): p.last ?? "menu"
+        case .open(let a): "opening \(Hands.webURL(a)?.host ?? a)"
+        case .find(let d): "looking for \(d)"
+        default: ""
+        }
+        return s.count > 32 ? s.prefix(31) + "…" : s
     }
 }

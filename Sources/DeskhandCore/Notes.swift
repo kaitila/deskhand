@@ -1,0 +1,30 @@
+import Foundation
+
+/// What the user wants remembered, in a plain text file they can read and edit.
+public enum Notes {
+    public static var file: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/deskhand/notes.txt")
+    private static var raw: String { (try? String(contentsOf: file, encoding: .utf8)) ?? "" }
+    /// Lines starting with # are comments.
+    public static var text: String { raw.split(separator: "\n").filter { !$0.hasPrefix("#") }.joined(separator: "\n") }
+
+    static var forPlanner: String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "Default email app: \(DefaultApp.mail?.name ?? "unknown"). Default browser: \(DefaultApp.browser?.name ?? "unknown").\n"
+            + (t.isEmpty ? "" : "The user's own standing notes:\n\(t.prefix(4000))\n")
+    }
+
+    /// True when the user's own words ask for something to be remembered.
+    static func allowed(by words: String) -> Bool {
+        words.range(of: "remember|from now on|always|never|when i say|note that|by default", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    public static func create() {
+        for l in ["Write anything Deskhand should know, one thing per line. Lines starting with # are ignored. For example:",
+                  "When I say email, open https://mail.google.com in Chrome.", "Sign my messages with my first name."] { add("# " + l) }
+    }
+    public static func add(_ line: String) {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let old = raw
+        try? (old + (old.isEmpty || old.hasSuffix("\n") ? "" : "\n") + ScreenReader.clean(line, 300) + "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+}

@@ -18,6 +18,12 @@ public enum Command: Equatable {
     case ask(String)
     case done(String)
     case fail(String)
+    case show(Int, String)   // Circle a control and write next to it, instead of using it.
+    case clear               // Remove everything drawn with show.
+    case now(Int)            // What the user just said belongs to the current task.
+    case drop(Int)           // A waiting task is cancelled, or was never meant for us.
+    case ignore              // The whole task was not meant for us.
+    case remember(String)
 
     /// True when the command changes something on screen.
     var acts: Bool {
@@ -92,6 +98,12 @@ public enum CommandParser {
         case "ask": command = .ask(try required(text(rest)))
         case "done": command = .done(try text(rest))
         case "fail": command = .fail(try text(rest))
+        case "show": let (n, t) = try idAndText(); command = .show(n, t)
+        case "clear": command = .clear
+        case "now": command = .now(try id(rest))
+        case "drop": command = .drop(try id(rest))
+        case "ignore": command = .ignore
+        case "remember": command = .remember(try required(text(rest)))
         default: throw bad("unknown command")
         }
         return ParsedLine(command: command, flagged: flagged)

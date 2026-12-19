@@ -3,340 +3,233 @@ import Carbon.HIToolbox
 import DeskhandCore
 import SwiftUI
 
-/// What the bar shows, and the agent's way of talking to the user.
-@MainActor
-final class Bar: ObservableObject, @preconcurrency AgentUI {
-    enum Phase: Equatable { case ready, listening, working, confirming(String), asking(String) }
-
-    @Published var phase = Phase.ready
-    @Published var text = ""
-    @Published var steps: [String] = []
-    @Published var answer = ""
-    @Published var failed = false
-    @Published var appName = ""
-
-    private var target: pid_t?
-    private var agent: Agent?
-    private var checker: Checker?
-    private var listener: Listener?
-    private var quiet: Task<Void, Never>?
-    private var unload: Task<Void, Never>?
-    private var pendingConfirm: CheckedContinuation<Bool, Never>?
-    private var pendingAnswer: CheckedContinuation<String?, Never>?
-    private var kill: KillSwitch?
-
-    var busy: Bool { phase != .ready && phase != .listening }
-
-    // MARK: Opening
-
-    func open(over app: NSRunningApplication?) {
-        if busy { return }
-        target = app?.processIdentifier
-        appName = app?.localizedName ?? ""
-        text = ""; steps = []; answer = ""; failed = false
-        if !AXIsProcessTrusted() {
-            AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-            fail("Turn on Deskhand under System Settings > Privacy & Security > Accessibility, then try again."); return
-        }
-        load()
-        listen()
+/// Can take typing and clicks without becoming the front app.
+final class SmallPanel: NSPanel {
+    override var canBecomeKey: Bool { wantsKeys }
+    var wantsKeys = false
+    init() {
+        super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        isOpaque = false; backgroundColor = .clear; hasShadow = true; hidesOnDeactivate = false; level = .screenSaver; isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     }
-
-    /// Models load while the user is still talking and are dropped after five idle minutes, so an idle Deskhand costs almost no memory.
-    private func load() {
-        unload?.cancel()
-        if kill == nil { kill = KillSwitch { [weak self] in DispatchQueue.main.async { self?.stop() } } }
-        if checker == nil { checker = try? Checker() }
-        if agent == nil { agent = Agent(hands: Hands(), checker: checker, ui: self, planner: { try ClaudePlanner() }) }
-        agent?.checker = checker
-        agent?.warmUp()
-    }
-
-    private func scheduleUnload() {
-        unload?.cancel()
-        unload = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(300))
-            guard !Task.isCancelled, let self, !self.busy else { return }
-            self.checker?.stop(); self.checker = nil; self.agent = nil
-        }
-    }
-
-    // MARK: Listening
-
-    func listen() {
-        let l = Listener()
-        listener = l; phase = .listening
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await l.start { [weak self] heard in DispatchQueue.main.async { self?.heard(heard, from: l) } }
-                if self.listener !== l { await l.stop() }
-            } catch {
-                guard self.listener === l else { return }
-                self.listener = nil; self.phase = .ready
-                self.steps = ["\(error). You can type instead."]
-            }
-        }
-    }
-
-    private func heard(_ s: String, from l: Listener) {
-        guard listener === l, phase == .listening else { return }
-        text = s.trimmingCharacters(in: .whitespaces)
-        quiet?.cancel()
-        guard !text.isEmpty else { return }
-        quiet = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1300))
-            if !Task.isCancelled { self?.submit() }
-        }
-    }
-
-    func stopListening() {
-        quiet?.cancel()
-        if let l = listener { listener = nil; Task { await l.stop() } }
-        if phase == .listening { phase = .ready }
-    }
-
-    // MARK: Running
-
-    func submit() {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if case .asking = phase {
-            guard !words.isEmpty else { return }
-            text = ""; phase = .working
-            pendingAnswer?.resume(returning: words); pendingAnswer = nil
-            return
-        }
-        stopListening()
-        guard !words.isEmpty, !busy else { return }
-        if agent == nil { load() }
-        guard let agent else { return }
-        steps = []; answer = ""; failed = false; phase = .working
-        let target = target
-        Task.detached {
-            let r = await agent.run(words, in: target)
-            await self.finished(r)
-        }
-    }
-
-    private func finished(_ r: Outcome) {
-        phase = .ready; text = ""
-        answer = r.message; failed = !r.ok
-        agent?.warmUp()
-        scheduleUnload()
-    }
-
-    private func fail(_ s: String) { answer = s; failed = true; phase = .ready }
-
-    func stop() {
-        stopListening()
-        agent?.stop()
-        resolve(false)
-        pendingAnswer?.resume(returning: nil); pendingAnswer = nil
-    }
-
-    func resolve(_ yes: Bool) {
-        guard let c = pendingConfirm else { return }
-        pendingConfirm = nil; phase = .working
-        c.resume(returning: yes)
-    }
-
-    #if DEBUG
-    /// Runs a goal through the bar without showing it, and answers no to every approval.
-    func rehearse(_ goal: String, in app: NSRunningApplication) async {
-        target = app.processIdentifier
-        load(); text = goal; submit()
-        var last = Phase.ready
-        repeat {
-            if phase != last { last = phase; print("phase:", phase) }
-            if case .confirming = phase { resolve(false) }
-            if case .asking = phase { stop() }
-            try? await Task.sleep(for: .milliseconds(10))
-        } while phase != .ready
-        print("steps:", steps, "\nanswer:", answer, "\nfailed:", failed, "ready for the next one:", agent != nil)
-        checker?.stop()
-    }
-    #endif
-
-    // MARK: AgentUI. Called from the agent's own thread.
-
-    nonisolated func show(_ event: AgentEvent) {
-        DispatchQueue.main.async {
-            switch event {
-            case .step(let s): self.steps = (self.steps + [s.replacingOccurrences(of: "\n", with: " ")]).suffix(4)
-            case .problem(let s): self.steps = (self.steps + ["⚠︎ " + s]).suffix(4)
-            case .said(let s): self.answer += (self.answer.isEmpty ? "" : "\n") + s
-            case .detail: break
-            }
-        }
-    }
-    func confirm(_ action: String) async -> Bool {
-        phase = .confirming(action)
-        return await withCheckedContinuation { pendingConfirm = $0 }
-    }
-    func ask(_ question: String) async -> String? {
-        phase = .asking(question); text = ""
-        return await withCheckedContinuation { pendingAnswer = $0 }
-    }
-}
-
-struct BarView: View {
-    @ObservedObject var bar: Bar
-    let close: () -> Void
-    @FocusState private var typing: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                icon.frame(width: 22)
-                TextField(prompt, text: $bar.text)
-                    .textFieldStyle(.plain).font(.system(size: 17)).focused($typing)
-                    .disabled(bar.phase == .working || confirming)
-                    .onSubmit { bar.submit() }
-                    .onKeyPress { _ in if bar.phase == .listening { bar.stopListening() }; return .ignored }
-                if bar.busy { Button("Stop", action: bar.stop).help("Esc Esc works from any app") }
-                else if !bar.appName.isEmpty { Text(bar.appName).font(.callout).foregroundStyle(.secondary) }
-            }
-            if !bar.steps.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(bar.steps.enumerated()), id: \.offset) { i, s in
-                        Text(s).lineLimit(1).truncationMode(.middle).foregroundStyle(i == bar.steps.count - 1 && bar.phase == .working ? .primary : .secondary)
-                    }
-                }.font(.callout)
-            }
-            switch bar.phase {
-            case .confirming(let action):
-                HStack {
-                    Text("May I \(action)?").fontWeight(.medium).lineLimit(4)
-                    Spacer()
-                    Button("Don't") { bar.resolve(false) }
-                    Button("Go ahead") { bar.resolve(true) }.buttonStyle(.borderedProminent)
-                }
-            case .asking(let q): Text(q).fontWeight(.medium)
-            default:
-                if !bar.answer.isEmpty {
-                    Text(bar.answer).foregroundStyle(bar.failed ? .orange : .primary).textSelection(.enabled).lineLimit(12)
-                }
-            }
-        }
-        .padding(16).frame(width: 560, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.separator))
-        .fixedSize(horizontal: false, vertical: true)
-        .onExitCommand { if bar.busy { bar.stop() } else { bar.stopListening(); close() } }
-        .onChange(of: bar.phase) { if case .asking = bar.phase { typing = true } }
-        .onAppear { typing = true }
-    }
-
-    private var confirming: Bool { if case .confirming = bar.phase { true } else { false } }
-    private var prompt: String {
-        switch bar.phase {
-        case .listening: "Listening… or type"
-        case .working: "Working…"
-        case .confirming: "Waiting for you"
-        case .asking: "Your answer"
-        case .ready: "What should I do?"
-        }
-    }
-    @ViewBuilder private var icon: some View {
-        switch bar.phase {
-        case .listening: Image(systemName: "waveform").foregroundStyle(.red).symbolEffect(.variableColor.iterative)
-        case .working: ProgressView().controlSize(.small)
-        case .confirming: Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-        case .asking: Image(systemName: "questionmark.bubble.fill").foregroundStyle(.blue)
-        case .ready: Image(systemName: bar.failed ? "exclamationmark.triangle.fill" : bar.answer.isEmpty ? "cursorarrow" : "checkmark.circle.fill")
-                .foregroundStyle(bar.failed ? .orange : bar.answer.isEmpty ? .secondary : .green)
-        }
-    }
-}
-
-/// Takes typing without taking the front spot away from the app being worked on.
-final class FloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    /// Grows downwards, so the text field stays where it is.
-    override func setFrame(_ r: NSRect, display: Bool) {
-        var r = r
-        if r.height != frame.height { r.origin.y = frame.maxY - r.height }
-        super.setFrame(r, display: display)
+    func show<V: View>(_ view: V, near p: CGPoint, on screen: CGRect) {
+        let c = NSHostingController(rootView: view)
+        c.sizingOptions = .preferredContentSize
+        contentViewController = c
+        let size = c.view.fittingSize
+        setContentSize(size)
+        let x = min(max(screen.minX + 8, p.x + 18), screen.maxX - size.width - 8)
+        let y = p.y - 34 - size.height > screen.minY ? p.y - 34 - size.height : p.y + 30
+        setFrameOrigin(NSPoint(x: x, y: y))
+        if wantsKeys { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    let bar = Bar()
-    private var panel: FloatingPanel!
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage {
+    let overlay: Overlay
+    private(set) var conductor: Conductor!
+    private var checker: Checker?, ear: Ear?, kill: KillSwitch?
     private var status: NSStatusItem!
-    private var hotKey: EventHotKeyRef?
+    private let approval = SmallPanel(), typing = SmallPanel()
+    private var keys: [EventHotKeyRef?] = []
+    private var recent: [String] = []
+    private var unload: Task<Void, Never>?, sleeper: Timer?, goHome: Task<Void, Never>?
+    private var micOff: String?
+    private var hearingNow = false
+
+    init(overlay: Overlay) { self.overlay = overlay; super.init() }
 
     func applicationDidFinishLaunching(_: Notification) {
         _ = KeyCombo("cmd+a") // Reads the keyboard layout on the main thread.
-        let host = NSHostingController(rootView: BarView(bar: bar, close: { [weak self] in self?.panel.orderOut(nil) }))
-        host.sizingOptions = .preferredContentSize
-        panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 60), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-        panel.contentViewController = host
-        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
-        panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Deskhand")
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Open (⌃⌥Space)", action: #selector(toggle), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Deskhand", action: #selector(NSApplication.terminate), keyEquivalent: "q")
-        status.menu = menu
-
+        UserDefaults.standard.register(defaults: ["pace": 0.22])
+        overlay.pace = UserDefaults.standard.double(forKey: "pace")
+        conductor = Conductor(hands: Hands(), checker: nil) { try ClaudePlanner() }
+        conductor.stage = self
+        conductor.onSleep = { [weak self] in self?.sleep() }
+        conductor.whereabouts = {
+            let front = NSWorkspace.shared.frontmostApplication, p = NSEvent.mouseLocation
+            return (front?.processIdentifier == getpid() ? nil : front?.processIdentifier, CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y))
+        }
         #if DEBUG
-        let args = CommandLine.arguments
-        if args.count == 4, args[1] == "--try", let app = Hands.running(named: args[2]) { Task { await bar.rehearse(args[3], in: app); exit(0) }; return }
-        if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 1 < CommandLine.arguments.count { render(to: CommandLine.arguments[i + 1]); return }
+        if Rehearsal.start(self) { return }
         #endif
-
-        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
-            let d = Unmanaged<AppDelegate>.fromOpaque(me!).takeUnretainedValue()
-            DispatchQueue.main.async { d.toggle() }
-            return noErr
-        }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), nil)
-        let r = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x4445_534B, id: 1), GetApplicationEventTarget(), 0, &hotKey)
-        if r != noErr { NSLog("Control-Option-Space is taken by another app; use the menu bar icon.") }
-    }
-
-    @objc func toggle() {
-        if panel.isVisible, !bar.busy { bar.stopListening(); panel.orderOut(nil); return }
-        let front = NSWorkspace.shared.frontmostApplication
-        bar.open(over: front?.processIdentifier == getpid() ? nil : front)
-        if let s = NSScreen.main?.visibleFrame { panel.setFrameTopLeftPoint(NSPoint(x: s.midX - 280, y: s.maxY - 80)) }
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    #if DEBUG
-    /// Draws each state to a PNG without showing anything, to check the design.
-    private func render(to folder: String) {
-        let states: [(String, () -> Void)] = [
-            ("1-listening", { self.bar.phase = .listening; self.bar.text = "draft an email to Sam about"; self.bar.appName = "Mail" }),
-            ("2-working", { self.bar.phase = .working; self.bar.text = "draft an email to Sam about lunch"; self.bar.steps = ["type \"sam@example.com\" into textfield \"To\"", "type \"Lunch\" into textfield \"Subject\""] }),
-            ("3-confirm", { self.bar.phase = .confirming("click button \"Send\"") }),
-            ("4-done", { self.bar.phase = .ready; self.bar.text = ""; self.bar.answer = "Saved a draft to sam@example.com. It has not been sent." }),
-        ]
-        Task {
-            for (name, set) in states {
-                set(); try? await Task.sleep(for: .milliseconds(200))
-                let v = panel.contentView!
-                v.layoutSubtreeIfNeeded()
-                print(name, "window", panel.frame)
-                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-                    v.cacheDisplay(in: v.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/\(name).png"))
-                }
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let menu = NSMenu(); menu.delegate = self
+        status.menu = menu
+        registerKeys()
+        sleeper = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Nobody has asked for anything in ten minutes, so stop listening.
+                guard let self, self.overlay.isOn, !self.conductor.isWorking, Date().timeIntervalSince(self.conductor.lastActivity) > 600, Date().timeIntervalSince(self.woke) > 600 else { return }
+                self.sleep()
             }
-            exit(0)
+        }
+        wake()
+    }
+    func applicationWillTerminate(_: Notification) { overlay.off(); conductor.close(); checker?.stop() }
+
+    // MARK: On and off
+
+    private var woke = Date()
+    func toggle() { overlay.isOn ? sleep() : wake() }
+
+    private(set) var recordingOver = false
+    func wake(playing recording: URL? = nil) {
+        guard !overlay.isOn else { return }
+        woke = Date(); unload?.cancel()
+        overlay.on(); drawIcon()
+        if !AXIsProcessTrusted() {
+            AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            overlay.hud.say("Turn on Deskhand in System Settings > Privacy & Security > Accessibility, then press ⌃⌥Space twice.", important: true)
+        }
+        if kill == nil { kill = KillSwitch { [weak self] in DispatchQueue.main.async { self?.conductor.stopEverything() } } }
+        if checker == nil { checker = try? Checker(); conductor.use(checker) }
+        conductor.warmUp()
+        listen(to: recording)
+    }
+
+    func sleep() {
+        conductor.stopEverything()
+        overlay.off(); drawIcon(); typing.orderOut(nil); approval.orderOut(nil)
+        let e = ear; ear = nil
+        Task { await e?.stop() }
+        unload = Task { [weak self] in // The models take memory, so let them go after a while.
+            try? await Task.sleep(for: .seconds(240))
+            guard !Task.isCancelled, let self, !self.overlay.isOn else { return }
+            self.checker?.stop(); self.checker = nil; self.conductor.use(nil); self.conductor.close()
         }
     }
-    #endif
+
+    private func listen(to recording: URL? = nil) {
+        let e = Ear(); ear = e
+        e.isComplete = { Shortcuts.match($0) != nil || Conductor.isControl($0) }
+        e.onLevel = { [weak self] l in DispatchQueue.main.async { self?.overlay.level = CGFloat(l) } }
+        e.onPartial = { [weak self] s in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = true; self.overlay.hud.hearing(s); self.conductor.hearing(s); self.setTone() } }
+        e.onUtterance = { [weak self] u in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = false; self.setTone(); Task { await self.conductor.heard(u) } } }
+        e.expect(Array(Hands.installed.keys) + NSWorkspace.shared.runningApplications.compactMap(\.localizedName))
+        Task {
+            do {
+                if let recording { _ = await checker?.waitUntilReady(seconds: 8); try await e.start(playing: recording); recordingOver = true; return }
+                try await e.start(); micOff = nil
+                if ear !== e { await e.stop() } else if !UserDefaults.standard.bool(forKey: "greeted") { UserDefaults.standard.set(true, forKey: "greeted"); overlay.hud.say("I'm listening. Just say what you need. ⌃⌥Space turns me off.", important: true) }
+            } catch {
+                guard ear === e else { return }
+                micOff = "\(error)"; overlay.hud.say("I can't hear you: \(error). Press ⌃⌥T to type instead.", important: true)
+            }
+        }
+    }
+
+    // MARK: Stage
+
+    func changed(_ jobs: [Job], _ mood: Mood) {
+        overlay.hud.show(jobs)
+        if jobs.contains(where: { $0.state == .waiting || $0.state == .doing }) { overlay.hud.filed() }
+        setTone(); drawIcon()
+        goHome?.cancel()
+        if mood == .idle { goHome = Task { try? await Task.sleep(for: .milliseconds(350)); if !Task.isCancelled { overlay.goHome() } } }
+
+        if case .confirming(let action) = mood {
+            let at = overlay.cursorPoint ?? NSEvent.mouseLocation, screen = NSScreen.screens.first { $0.frame.contains(at) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+            approval.show(ApprovalView(question: "May I \(action)?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
+        } else { approval.orderOut(nil) }
+        overlay.hud.holdReply = if case .asking = mood { true } else { false }
+        if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil { type() } }
+    }
+    private func setTone() {
+        overlay.tone = switch conductor.mood {
+        case .confirming, .asking: .needsYou
+        case .paused: .paused
+        case .working: hearingNow ? .hearing : .working
+        case .idle: hearingNow ? .hearing : .listening
+        }
+    }
+    func bubble(_ text: String, important: Bool) {
+        #if DEBUG
+        Rehearsal.log("“\(text)”")
+        #endif
+        overlay.hud.say(text, important: important)
+        if important { recent = ([text] + recent).prefix(8).map { $0 } }
+    }
+    func step(_ text: String) {
+        #if DEBUG
+        Rehearsal.log("  → " + text)
+        #endif
+        if text.hasPrefix("! ") { overlay.hud.say(String(text.dropFirst(2)), important: false) }
+    }
+    func detail(_ text: String) {
+        #if DEBUG
+        Rehearsal.log("    " + text)
+        #endif
+    }
+    func aim(_ rect: CGRect?, _ label: String) async { goHome?.cancel(); await overlay.aim(rect, label) }
+    func marks(_ marks: [Mark]) { overlay.show(marks) }
+    func expect(_ words: [String]) { ear?.expect(words + Array(Hands.installed.keys)) }
+
+    // MARK: Typing instead of talking
+
+    func type() {
+        if typing.isVisible { typing.orderOut(nil); return }
+        if !overlay.isOn { wake() }
+        let p = NSEvent.mouseLocation, screen = NSScreen.screens.first { $0.frame.contains(p) }?.visibleFrame ?? .zero
+        typing.wantsKeys = true
+        var prompt = "What should I do?"
+        if case .asking(let q) = conductor.mood { prompt = q }
+        typing.show(TypeView(prompt: prompt, submit: { [weak self] s in
+            guard let self else { return }
+            self.typing.orderOut(nil)
+            Task { await self.conductor.typed(s) }
+        }, close: { [weak self] in self?.typing.orderOut(nil) }), near: p, on: screen)
+    }
+
+    // MARK: Menu and keys
+
+    private func drawIcon() {
+        let name = !overlay.isOn ? "circle.dotted" : conductor.isWorking ? "circle.hexagongrid.circle.fill" : "circle.circle.fill"
+        status?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: overlay.isOn ? "Deskhand is listening" : "Deskhand is off")
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func item(_ t: String, _ on: Bool? = nil, _ f: @escaping () -> Void) {
+            let i = NSMenuItem(title: t, action: #selector(choose(_:)), keyEquivalent: ""); i.target = self; i.representedObject = f
+            if let on { i.state = on ? .on : .off }
+            menu.addItem(i)
+        }
+        item(overlay.isOn ? "Stop Listening   ⌃⌥Space" : "Start Listening   ⌃⌥Space") { [weak self] in self?.toggle() }
+        item("Type Instead   ⌃⌥T") { [weak self] in self?.type() }
+        if conductor.isWorking { item("Stop Everything   Esc Esc") { [weak self] in self?.conductor.stopEverything() } }
+        let live = conductor.jobs.filter { $0.state == .doing || $0.state == .waiting }
+        if !live.isEmpty { menu.addItem(.sectionHeader(title: "Tasks")); for j in live { menu.addItem(withTitle: (j.state == .doing ? "▸ " : "○ ") + j.text.prefix(60), action: nil, keyEquivalent: "") } }
+        if !recent.isEmpty { menu.addItem(.sectionHeader(title: "Latest replies (click to copy)")); for r in recent.prefix(5) { item(String(r.prefix(80))) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(r, forType: .string) } } }
+        menu.addItem(.separator())
+        for (t, v) in [("Cursor Speed: Deliberate", 0.5), ("Cursor Speed: Balanced", 0.22), ("Cursor Speed: Fast", 0.06)] { item(t, abs(overlay.pace - v) < 0.01) { [weak self] in self?.overlay.pace = v; UserDefaults.standard.set(v, forKey: "pace") } }
+        item("Turn My Pointer into the Blob", Pointer.enabled) { [weak self] in Pointer.enabled.toggle(); if self?.overlay.isOn != true { Pointer.show() } }
+        item("Things to Remember…") { if !FileManager.default.fileExists(atPath: Notes.file.path) { Notes.create() }; NSWorkspace.shared.open(Notes.file) }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Deskhand", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+    }
+    @objc private func choose(_ i: NSMenuItem) { (i.representedObject as? () -> Void)?() }
+
+    private func registerKeys() {
+        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, me in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let d = Unmanaged<AppDelegate>.fromOpaque(me!).takeUnretainedValue(), n = id.id
+            DispatchQueue.main.async { n == 1 ? d.toggle() : d.type() }
+            return noErr
+        }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), nil)
+        for (n, code) in [(1, kVK_Space), (2, kVK_ANSI_T)] {
+            var ref: EventHotKeyRef?
+            if RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x4445_534B, id: UInt32(n)), GetApplicationEventTarget(), 0, &ref) != noErr { NSLog("a shortcut is taken by another app; use the menu bar icon") }
+            keys.append(ref)
+        }
+    }
 }
 
 let app = NSApplication.shared
-let delegate = MainActor.assumeIsolated { AppDelegate() }
+let delegate = MainActor.assumeIsolated { AppDelegate(overlay: Rehearsal.overlay ?? Overlay()) }
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()

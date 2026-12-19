@@ -296,6 +296,16 @@ public final class Hands {
         return map
     }()
 
+    /// Finds an app by how its name sounds written down: "text edit", "What's App", "v s code".
+    static func squash(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+    private static let squashed: [String: String] = {
+        var m: [String: String] = [:]
+        for k in installed.keys { m[squash(k)] = k }
+        for (short, full) in ["vscode": "visualstudiocode", "chrome": "googlechrome", "word": "microsoftword", "excel": "microsoftexcel", "powerpoint": "microsoftpowerpoint", "outlook": "microsoftoutlook", "teams": "microsoftteams", "settings": "systemsettings", "preferences": "systemsettings", "systempreferences": "systemsettings", "zoom": "zoomus"] where m[short] == nil { if let k = m[full] { m[short] = k } }
+        return m
+    }()
+    public static func app(called name: String) -> String? { installed[name.lowercased()] != nil ? name.lowercased() : squashed[squash(name)] }
+
     public static func running(named name: String) -> NSRunningApplication? {
         let n = name.lowercased()
         return NSWorkspace.shared.runningApplications.first {
@@ -313,6 +323,7 @@ public final class Hands {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = allowForeground
         let app: NSRunningApplication
+        let what = Self.webURL(what) == nil && Self.running(named: what) == nil ? Self.app(called: what) ?? what : what
         if let url = Self.webURL(what) {
             app = try await NSWorkspace.shared.open(url, configuration: config)
         } else if let r = Self.running(named: what), AX.window(of: r.processIdentifier) != nil {

@@ -29,6 +29,6 @@ public final class KillSwitch {
 
     private func key(_ code: Int64) {
         guard code == 53 else { lastEscape = .distantPast; return }
-        if Date().timeIntervalSince(lastEscape) < 0.6 { lastEscape = .distantPast; onTrip() } else { lastEscape = Date() }
+        if Date().timeIntervalSince(lastEscape) < 1 { lastEscape = .distantPast; onTrip() } else { lastEscape = Date() }
     }
 }

@@ -33,6 +33,11 @@ public struct Snapshot {
     let window: AXUIElement
     let hasSheet: Bool
 
+    /// The smallest control under a point.
+    public func element(at p: CGPoint) -> Element? {
+        elements.filter { $0.frame.insetBy(dx: -3, dy: -3).contains(p) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
     public func element(_ id: Int) -> Element? { elements.indices.contains(id) ? elements[id] : nil }
 
     public func render() -> String {
