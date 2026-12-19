@@ -17,6 +17,8 @@ public final class Ear: @unchecked Sendable {
     public var onLevel: @Sendable (Float) -> Void = { _ in }
     /// True when the words so far are complete on their own ("scroll down", "stop"), so a shorter pause will do.
     public var isComplete: @Sendable (String) -> Bool = { _ in false }
+    /// Asked once it goes quiet, about the words so far: is the thought finished?
+    public var judge: @Sendable (String) async -> Bool = { _ in false }
 
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "ear") // Guards everything below.
@@ -31,6 +33,7 @@ public final class Ear: @unchecked Sendable {
     private var began: Date?, changed = Date(), loud = Date(), spoke = false
     private var pushed = 0.0                 // Seconds of audio handed over so far.
     private var asked = -1.0, askedAt = Date.distantPast   // The last moment we asked to have finished.
+    private var judged = "", finished = false
     private var floorLevel: Float = -50
     private var vocabulary: [String] = []
 
@@ -197,10 +200,14 @@ public final class Ear: @unchecked Sendable {
         let text = Self.trim(settled + unsettled)
         guard !text.isEmpty, unsettled.isEmpty || now.timeIntervalSince(askedAt) > 0.3 else { return }
         // Half a thought ("write to Sam and…") earns a longer pause than a finished one.
-        let wait = isComplete(text) ? 0.32 : Self.soundsUnfinished(text) ? 1.6 : 0.8
+        let wait = isComplete(text) ? 0.32 : Self.soundsUnfinished(text) ? 1.6 : judged == text && finished ? 0.45 : 0.8
+        if quiet > 0.3, judged != text, wait == 0.8 {
+            judged = text; finished = false
+            Task { [weak self, judge] in let yes = await judge(text); self?.queue.async { if self?.judged == text { self?.finished = yes } } }
+        }
         guard quiet > wait || still > wait + 1.4 else { return }
         let start = began ?? now
-        settled = ""; unsettled = ""; began = nil
+        settled = ""; unsettled = ""; began = nil; judged = ""
         onUtterance(Utterance(text, began: start))
     }
 

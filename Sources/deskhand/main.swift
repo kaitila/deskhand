@@ -53,6 +53,7 @@ final class Conversation: Stage {
         if mood != last { last = mood; if case .confirming(let s) = mood { line("? May I \(s)?") }; if case .asking(let s) = mood { line("? \(s)") }; if mood == .paused { line("paused") } }
     }
     func bubble(_ text: String, important: Bool) { line("“\(text)”") }
+    func caption(_ text: String) { if verbose { line("    … \(text)") } }
     func step(_ text: String) { line("  → \(text.replacingOccurrences(of: "\n", with: " ⏎ "))") }
     func detail(_ text: String) { if verbose { line("    \(text)") } }
     func aim(_ rect: CGRect?, _ label: String) async { if verbose, let r = rect { line("    cursor to \(Int(r.midX)), \(Int(r.midY)) \(label)") } }
@@ -71,7 +72,7 @@ func talk(_ file: String?) async {
     let kill = KillSwitch { DispatchQueue.main.async { c.stopEverything() } }
     _ = await checker?.waitUntilReady(seconds: 8)
     if let file, let ear {
-        ear.isComplete = { Shortcuts.match($0) != nil || Conductor.isControl($0) }
+        c.advise(ear)
         ear.onPartial = { s in DispatchQueue.main.async { c.hearing(s) } }
         ear.onUtterance = { u in DispatchQueue.main.async { Task { await c.heard(u) } } }
         do { try await ear.start(playing: URL(fileURLWithPath: file)) } catch { quit("\(error)") }
@@ -171,7 +172,10 @@ Task {
             let at: @Sendable () -> String = { String(format: "%5.2f s  ", Date().timeIntervalSince(start)) }
             if verbose { ear.onPartial = { print(at() + "… " + $0) } }
             ear.onUtterance = { print(at() + $0.text) }
-            ear.isComplete = { Shortcuts.match($0) != nil || Conductor.isControl($0) }
+            let checker = noChecker ? nil : try? Checker()
+            _ = await checker?.waitUntilReady(seconds: 8)
+            let c = await Conductor(hands: Hands(allowForeground: false), checker: checker) { try ClaudePlanner() }
+            await c.advise(ear)
             try await ear.start(playing: URL(fileURLWithPath: args[1]))
             exit(0)
         } catch { quit("\(error)") }

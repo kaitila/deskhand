@@ -12,6 +12,7 @@ public struct Job: Identifiable, Equatable, Sendable {
     var pointer: CGPoint?
     var follows = false      // Said while something was going on, so it belongs wherever that ended up.
     var mentioned = false    // The planner has been told about it.
+    var sure = true          // Meant for us, as far as we can tell. Until then it is not shown.
     public init(id: Int, text: String) { self.id = id; self.text = text }
 }
 
@@ -24,6 +25,8 @@ public enum Mood: Equatable, Sendable {
 /// The blob, or a terminal. Always called on the main thread.
 @MainActor
 public protocol Stage: AnyObject {
+    /// What the user is saying, as they say it. Empty when it turned out not to be for us.
+    func caption(_ text: String)
     func changed(_ jobs: [Job], _ mood: Mood)
     /// A short bubble. Important ones stay longer.
     func bubble(_ text: String, important: Bool)
@@ -37,8 +40,10 @@ public protocol Stage: AnyObject {
 /// Turns a running conversation into a stack of tasks, and keeps working through it while the user talks.
 @MainActor
 public final class Conductor: AgentUI {
-    public private(set) var jobs: [Job] = [] { didSet { if jobs != oldValue { stage?.changed(jobs, mood) } } }
-    public private(set) var mood = Mood.idle { didSet { if mood != oldValue { stage?.changed(jobs, mood) } } }
+    public private(set) var jobs: [Job] = [] { didSet { if jobs != oldValue { tell() } } }
+    public private(set) var mood = Mood.idle { didSet { if mood != oldValue { tell() } } }
+    /// Talk that may not be for us is worked out quietly.
+    private func tell() { let quiet = mood == .working && current?.sure == false; stage?.changed(jobs.filter(\.sure), quiet ? .idle : mood) }
     public weak var stage: Stage?
     /// Where the user is, when they are not following up on something.
     public var whereabouts: () -> (app: pid_t?, pointer: CGPoint?) = { (nil, nil) }
@@ -53,7 +58,8 @@ public final class Conductor: AgentUI {
     private var marks: [Mark] = []
     private var confirmation: (id: Int, shown: Date, reply: CheckedContinuation<Reply, Never>)?
     private var question: (shown: Date, reply: CheckedContinuation<String?, Never>)?
-    private var pausedByUser = false, lastAnswer = Date.distantPast
+    private var latest = "", listening = false, weighing = false, weighed = 0, utterance = 0
+    private var pausedByUser = false, lastAnswer = Date.distantPast, lastFiled = Date.distantPast, confidence = 1.0
 
     public init(hands: Hands, checker: Checker?, options: Agent.Options = .init(), planner: @escaping () throws -> Planner) {
         self.checker = checker
@@ -69,11 +75,35 @@ public final class Conductor: AgentUI {
 
     // MARK: Hearing
 
+    /// Tells the ear which words need no more waiting.
+    public func advise(_ ear: Ear) {
+        ear.isComplete = { Shortcuts.match($0) != nil || Self.isControl($0) }
+        ear.judge = { [weak self] s in guard let c = await self?.checker else { return false }; return await c.isFinished(s) }
+    }
+
     /// Words as they are being said. Only used to get out of the way quickly.
     public func hearing(_ partial: String) {
+        caption(partial)
         guard isWorking, !pausedByUser else { return }
         let first = Shortcuts.plain(partial).split(separator: " ").first.map(String.init) ?? partial.lowercased()
         if ["stop", "wait", "no", "hold", "pause", "actually", "cancel", "don't", "never"].contains(first) { agent.hold(true) }
+    }
+
+    /// Shows the words only if they seem to be for us, so a conversation in the room does not get subtitles.
+    private func caption(_ partial: String) {
+        latest = partial
+        let count = partial.split(separator: " ").count
+        if checker?.isReady != true || confirmation != nil || question != nil || Self.isControl(partial) || Shortcuts.match(partial) != nil { listening = true }
+        if listening { stage?.caption(partial); return }
+        guard !weighing, count >= 2, count > weighed, count < 16 else { return }
+        weighing = true; weighed = count
+        let turn = utterance
+        Task {
+            let p = await checker?.isRequest(partial) ?? 1
+            weighing = false
+            guard turn == utterance else { return }
+            if p > -0.3 { listening = true; stage?.caption(latest) } else if latest != partial { caption(latest) }
+        }
     }
 
     /// The user's pointer or keyboard is busy, or not any more.
@@ -81,6 +111,7 @@ public final class Conductor: AgentUI {
 
     public func heard(_ u: Utterance) async {
         let words = u.text, plain = Shortcuts.plain(words)
+        listening = false; weighed = 0; utterance += 1
         defer { if !pausedByUser { agent.hold(false) } }
         guard !plain.isEmpty || Self.isYes(words) else { return }
         stage?.detail("heard: \(words)")
@@ -120,9 +151,11 @@ public final class Conductor: AgentUI {
         if Self.isFiller(words) { return }
 
         // 3. Talk that is not for us stays on this Mac.
-        guard await isForUs(words, strict: false) else { stage?.detail("not for me: \(words)"); return }
-        file(words)
-        if isWorking, Self.soundsLikeCorrection(words) { agent.reconsider() }
+        guard await isForUs(words, strict: false) else { stage?.detail("not for me: \(words)"); stage?.caption(""); return }
+        // Going on with the same sentence after a pause counts as a correction too.
+        let carriesOn = u.began.timeIntervalSince(lastFiled) < 2.5 && Self.soundsLikeMore(words)
+        file(words, sure: confidence > 0)
+        if isWorking, carriesOn || Self.soundsLikeCorrection(words) { agent.reconsider() }
     }
 
     /// Typing needs no guessing about who it is for.
@@ -138,12 +171,12 @@ public final class Conductor: AgentUI {
     }
 
     /// Spoken and checked: adds tasks and gets going.
-    public func file(_ words: String) {
-        lastActivity = Date()
+    public func file(_ words: String, sure: Bool = true) {
+        lastActivity = Date(); lastFiled = Date()
         let place = whereabouts(), busy = isWorking
         for (i, part) in Self.split(words).enumerated() {
             var j = Job(id: nextID, text: part)
-            j.target = place.app; j.pointer = i == 0 ? place.pointer : nil; j.follows = busy || i > 0
+            j.target = place.app; j.pointer = i == 0 ? place.pointer : nil; j.follows = busy || i > 0; j.sure = sure
             jobs.append(j)
             nextID += 1
         }
@@ -152,11 +185,13 @@ public final class Conductor: AgentUI {
     }
 
     private func isForUs(_ words: String, strict: Bool) async -> Bool {
+        confidence = 1
         if Shortcuts.match(words) != nil { return true }
-        guard let checker, let p = await checker.yes("Is this an instruction or question for a computer assistant, rather than talk between people?", about: "Someone says: \"\(words)\"") else { return true }
-        stage?.detail(String(format: "for me? %.0f%%", p * 100))
+        guard let checker, let p = await checker.isRequest(words) else { return true }
+        confidence = p
+        stage?.detail(String(format: "for me? %+.1f", p))
         // Kept low on purpose: Claude sorts out the doubtful ones. While working, "Thursday, not Friday" has to get through.
-        return p > (strict ? 0.3 : isWorking ? 0.08 : 0.2)
+        return p > (strict ? -0.5 : isWorking ? -1 : -0.6)
     }
 
     // MARK: Working
@@ -222,6 +257,9 @@ public final class Conductor: AgentUI {
 
     // MARK: AgentUI
 
+    nonisolated public func accepted() {
+        DispatchQueue.main.async { if let i = self.jobs.firstIndex(where: { $0.state == .doing && !$0.sure }) { self.jobs[i].sure = true } }
+    }
     nonisolated public func show(_ event: AgentEvent) {
         DispatchQueue.main.async {
             switch event {
@@ -309,6 +347,11 @@ public final class Conductor: AgentUI {
         let w = words(s)
         guard let f = w.first(where: { !["hey", "oh", "um", "uh", "so", "okay", "ok", "well"].contains($0) }) else { return false }
         return ["no", "wait", "actually", "not", "don't", "instead", "sorry", "make", "change", "and", "also", "with", "but", "use"].contains(f) || w.last == "instead" || s.lowercased().contains(" instead of ") || s.lowercased().contains("i meant")
+    }
+
+    /// "Write to Sam" … "saying lunch is at noon".
+    nonisolated static func soundsLikeMore(_ s: String) -> Bool {
+        words(s).first.map { ["saying", "that", "about", "to", "for", "in", "on", "at", "from", "because", "which", "who", "where", "asking", "telling", "or", "if", "so"].contains($0) } ?? false
     }
 
     nonisolated private static let verbs = "open|write|send|reply|respond|go|click|press|scroll|find|search|look|close|save|add|make|create|copy|paste|move|delete|check|show|put|set|select|read|switch|mark|archive|schedule|book|summari[sz]e|start|play|rename|draft|tell me|give me|fill|turn|change|download|upload|type|take|get|compose|email|message"

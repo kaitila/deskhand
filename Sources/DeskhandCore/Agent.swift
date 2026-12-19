@@ -31,6 +31,8 @@ public protocol AgentUI: AnyObject {
     /// What the user said since last asked, already worded for the planner.
     func overheard() async -> String?
     func route(_ command: Command) async
+    /// The task turned out to be meant for us.
+    func accepted()
     func expect(_ words: [String])                 // Names on screen, so speech recognition can spell them.
 }
 
@@ -39,6 +41,7 @@ public extension AgentUI {
     func mark(_ m: Mark?) { if let m { show(.said("(\(Int(m.rect.midX)), \(Int(m.rect.midY))) \(m.note)")) } }
     func overheard() async -> String? { nil }
     func route(_ command: Command) async {}
+    func accepted() {}
     func expect(_ words: [String]) {}
 }
 
@@ -173,6 +176,7 @@ public final class Agent: @unchecked Sendable {
                 if cutting { problem = ""; continue }
                 do {
                     guard let line = try CommandParser.parse(raw) else { continue }
+                    if t.out.turns == 1, line.command != .ignore { ui?.accepted() }
                     switch line.command {
                     case .done, .fail: finish = line.command
                     case .ignore: throw Halt(outcome: Outcome(ok: true, message: "", ignored: true))

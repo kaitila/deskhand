@@ -107,9 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
 
     private func listen(to recording: URL? = nil) {
         let e = Ear(); ear = e
-        e.isComplete = { Shortcuts.match($0) != nil || Conductor.isControl($0) }
+        conductor.advise(e)
         e.onLevel = { [weak self] l in DispatchQueue.main.async { self?.overlay.level = CGFloat(l) } }
-        e.onPartial = { [weak self] s in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = true; self.overlay.hud.hearing(s); self.conductor.hearing(s); self.setTone() } }
+        e.onPartial = { [weak self] s in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = true; self.conductor.hearing(s); self.setTone() } }
         e.onUtterance = { [weak self] u in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = false; self.setTone(); Task { await self.conductor.heard(u) } } }
         e.expect(Array(Hands.installed.keys) + NSWorkspace.shared.runningApplications.compactMap(\.localizedName))
         Task {
@@ -126,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
 
     // MARK: Stage
 
+    private var shownMood = Mood.idle
     func changed(_ jobs: [Job], _ mood: Mood) {
+        shownMood = mood
         overlay.hud.show(jobs)
         if jobs.contains(where: { $0.state == .waiting || $0.state == .doing }) { overlay.hud.filed() }
         setTone(); drawIcon()
@@ -141,13 +143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil { type() } }
     }
     private func setTone() {
-        overlay.tone = switch conductor.mood {
+        overlay.tone = switch shownMood {
         case .confirming, .asking: .needsYou
         case .paused: .paused
         case .working: hearingNow ? .hearing : .working
         case .idle: hearingNow ? .hearing : .listening
         }
     }
+    func caption(_ text: String) { overlay.hud.hearing(text) }
     func bubble(_ text: String, important: Bool) {
         #if DEBUG
         Rehearsal.log("“\(text)”")

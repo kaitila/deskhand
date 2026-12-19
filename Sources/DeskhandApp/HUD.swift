@@ -15,6 +15,7 @@ final class HUD: ObservableObject {
 
     func hearing(_ s: String) {
         hideWords?.cancel()
+        if s.isEmpty { set { self.words = "" }; return }
         if words.isEmpty, !holdReply { hideReply?.cancel(); set { self.reply = ""; self.words = s } } else { set { self.words = s } }
         hideWords = after(1.6) { $0.words = "" }
     }

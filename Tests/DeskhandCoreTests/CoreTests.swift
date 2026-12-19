@@ -242,6 +242,7 @@ private final class Puppet: Planner, @unchecked Sendable {
     var jobs: [Job] = [], moods: [Mood] = [], bubbles: [String] = [], marked: [Mark] = []
     func changed(_ j: [Job], _ m: Mood) { jobs = j; if moods.last != m { moods.append(m) } }
     func bubble(_ t: String, important: Bool) { bubbles.append(t) }
+    func caption(_ t: String) {}
     func step(_ t: String) {}
     func detail(_ t: String) {}
     func aim(_ r: CGRect?, _ l: String) async {}

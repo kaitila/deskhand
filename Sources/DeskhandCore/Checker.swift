@@ -70,6 +70,20 @@ public final class Checker {
         await request(["op": "yesno", "state": state, "question": question], timeout: 1.5)?["p"] as? Double
     }
 
+    /// How much this sounds like something said to a computer, as log odds. Two questions together are far better than either alone.
+    public func isRequest(_ words: String) async -> Double? {
+        let said = "Someone says: \"\(words)\""
+        guard let a = await yes("Is this an instruction or question for a computer assistant, rather than talk between people?", about: said),
+              let b = await yes("Could this be done on a computer by clicking and typing?", about: said) else { return nil }
+        func odds(_ p: Double) -> Double { log(max(p, 1e-4) / max(1 - p, 1e-4)) }
+        return (odds(a) + odds(b)) / 2
+    }
+
+    /// Whether the speaker seems to have said all of it, so there is no need to wait for more.
+    public func isFinished(_ words: String) async -> Bool {
+        await yes("Is this a complete instruction, with nothing missing at the end?", about: words.trimmingCharacters(in: .punctuationCharacters)) ?? 0 > 0.4
+    }
+
     /// Where something is in a picture, as fractions of its size.
     public func locate(_ what: String, in image: URL) async -> CGRect? {
         guard let b = await request(["op": "locate", "image": image.path, "what": what], timeout: 8)?["box"] as? [Double], b.count == 4 else { return nil }
