@@ -1,0 +1,314 @@
+import AppKit
+import ApplicationServices
+import UniformTypeIdentifiers
+
+public struct HandError: Error, CustomStringConvertible {
+    public let description: String
+    init(_ s: String) { description = s }
+}
+
+/// Carries out single actions. Accessibility actions come first because they need neither the mouse nor the front window.
+/// Real mouse and paste are the fallback, and only when `allowForeground` is true.
+public final class Hands {
+    public var allowForeground: Bool
+    public init(allowForeground: Bool = true) { self.allowForeground = allowForeground }
+
+    // MARK: Finding the element again
+
+    /// Screens change while a plan runs. Make sure the element is still the thing the planner saw.
+    func resolve(_ id: Int, in snap: Snapshot) throws -> Element {
+        guard let e = snap.element(id) else { throw HandError("there is no element [\(id)]") }
+        guard let now = AX.window(of: snap.pid) else { throw HandError("the window is gone") }
+        if !CFEqual(now, snap.window) { throw HandError("a different window is in front now") }
+        if !snap.hasSheet, AX.elements(now, kAXChildrenAttribute).contains(where: { AX.string($0, kAXRoleAttribute) == "AXSheet" }) {
+            throw HandError("a dialog opened")
+        }
+        if AX.string(e.ref, kAXRoleAttribute) == e.role, let f = AX.frame(e.ref), f.width > 0 || e.kind == "menuitem" {
+            let v = AX.many(e.ref, [kAXTitleAttribute, kAXDescriptionAttribute])
+            let name = [v[0], v[1]].lazy.compactMap { $0 as? String }.first { !$0.isEmpty }
+            // Only compare when the element carries its own name; gathered names are not stored on it.
+            if name == nil || ScreenReader.clean(name!, 120) == e.name || e.isText { return e }
+        }
+        // Web pages often rebuild their controls. Accept a replacement only if it is unmistakable.
+        if let fresh = ScreenReader.read(pid: snap.pid) {
+            let same = fresh.elements.filter { $0.kind == e.kind && $0.name == e.name }
+            if same.count == 1, e.name != "unnamed" { return same[0] }
+        }
+        throw HandError("\(e.label) is gone or has changed")
+    }
+
+    // MARK: Actions
+
+    func click(_ e: Element, _ snap: Snapshot) throws {
+        guard e.enabled else { throw HandError("\(e.label) is disabled") }
+        if e.isText { try focus(e, snap); return }
+        let actions = AX.actions(e.ref)
+        for action in [kAXPressAction, "AXPick", "AXOpen"] where actions.contains(action) {
+            let r = AX.perform(e.ref, action)
+            // Controls that open a menu or a modal dialog do not answer until it closes.
+            if r == .success || r == .cannotComplete { return }
+        }
+        if e.kind == "row" || e.kind == "cell" {
+            var target: AXUIElement? = e.ref
+            for _ in 0..<3 {
+                guard let t = target else { break }
+                var settable = DarwinBoolean(false)
+                if AXUIElementIsAttributeSettable(t, kAXSelectedAttribute as CFString, &settable) == .success, settable.boolValue,
+                   AX.set(t, kAXSelectedAttribute, kCFBooleanTrue) == .success { return }
+                target = AX.element(t, kAXParentAttribute)
+                if let p = target, AX.string(p, kAXRoleAttribute) != "AXRow" { break }
+            }
+        }
+        try mouse(e, snap)
+    }
+
+    /// Opens a pop-up list and picks an option from it.
+    func choose(_ option: String, in e: Element, _ snap: Snapshot) throws {
+        guard e.kind == "popup" || e.kind == "menubutton" || e.kind == "combobox" else { throw HandError("\(e.label) is not a list of options") }
+        try click(e, snap)
+        var titles: [String] = []
+        for _ in 0..<25 {
+            if let menu = AX.elements(e.ref, kAXChildrenAttribute).first(where: { AX.string($0, kAXRoleAttribute) == "AXMenu" }) {
+                let items = AX.elements(menu, kAXChildrenAttribute)
+                titles = items.map { AX.string($0, kAXTitleAttribute) ?? "" }
+                if let i = titles.firstIndex(where: { Self.tidy($0) == Self.tidy(option) }) {
+                    let r = AX.perform(items[i], kAXPressAction)
+                    if r == .success || r == .cannotComplete { return }
+                    throw HandError("\"\(option)\" did not respond")
+                }
+                if !titles.isEmpty { _ = AX.perform(menu, kAXCancelAction); break }
+            }
+            usleep(20000)
+        }
+        if titles.isEmpty { throw HandError("\(e.label) was opened but its options are not listed here; look at the new screen") }
+        throw HandError("\(e.label) has no option \"\(option)\". There is: " + titles.filter { !$0.isEmpty }.prefix(40).map { ScreenReader.clean($0, 40) }.joined(separator: ", "))
+    }
+
+    func mouse(_ e: Element, _ snap: Snapshot) throws {
+        _ = AX.perform(e.ref, "AXScrollToVisible")
+        guard let f = AX.frame(e.ref), f.width > 0 else { throw HandError("\(e.label) has no position on screen") }
+        try mouse(at: CGPoint(x: f.midX, y: f.midY), pid: snap.pid)
+    }
+
+    func mouse(at p: CGPoint, pid: pid_t) throws {
+        try bringForward(pid)
+        var hit: AXUIElement?, owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid
+        else { throw HandError("something else covers that spot") }
+        let back = CGEvent(source: nil)?.location
+        let source = CGEventSource(stateID: .hidSystemState)
+        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+            ev?.setIntegerValueField(.eventSourceUserData, value: ownEventTag)
+            ev?.post(tap: .cghidEventTap)
+            usleep(12000)
+        }
+        if let back { CGWarpMouseCursorPosition(back) }
+    }
+
+    func type(_ text: String, into e: Element, _ snap: Snapshot, append: Bool) throws {
+        guard !e.secure else { throw HandError("that is a password field; only the user fills those in") }
+        guard e.isText else { throw HandError("\(e.label) does not take text") }
+        guard e.enabled else { throw HandError("\(e.label) is disabled") }
+        let before = AX.string(e.ref, kAXValueAttribute) ?? ""
+        let want = append ? before + text : text
+        func landed() -> Bool {
+            for _ in 0..<8 {
+                if Self.same(AX.string(e.ref, kAXValueAttribute) ?? "", want) { return true }
+                usleep(20000)
+            }
+            return false
+        }
+
+        // 1. Replace the selection, which apps treat like real typing.
+        if AX.set(e.ref, kAXFocusedAttribute, kCFBooleanTrue) == .success {
+            var range = append ? CFRange(location: before.utf16.count, length: 0) : CFRange(location: 0, length: before.utf16.count)
+            if let r = AXValueCreate(.cfRange, &range), AX.set(e.ref, kAXSelectedTextRangeAttribute, r) == .success,
+               AX.set(e.ref, kAXSelectedTextAttribute, text as CFString) == .success, landed() { return }
+        }
+        // 2. Set the value outright, unless step 1 half worked.
+        if (AX.string(e.ref, kAXValueAttribute) ?? "") == before,
+           AX.set(e.ref, kAXValueAttribute, want as CFString) == .success, landed() { return }
+        // 3. Paste, as a person would.
+        try paste(text, into: e, snap, replacing: !append)
+        if !landed(), !(AX.string(e.ref, kAXValueAttribute) ?? text).contains(text.prefix(20)) {
+            throw HandError("the text did not arrive in \(e.label)")
+        }
+    }
+
+    /// Editors differ in trailing newlines and non-breaking spaces; that is not a failure.
+    static func same(_ a: String, _ b: String) -> Bool {
+        func n(_ s: String) -> String {
+            s.replacingOccurrences(of: "\u{a0}", with: " ").replacingOccurrences(of: "\r", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return n(a) == n(b)
+    }
+
+    private func paste(_ text: String, into e: Element, _ snap: Snapshot, replacing: Bool) throws {
+        try bringForward(snap.pid)
+        try focus(e, snap)
+        usleep(40000)
+        guard let f = AX.element(AX.app(snap.pid), kAXFocusedUIElementAttribute), CFEqual(f, e.ref) || AX.string(f, kAXRoleAttribute) == e.role
+        else { throw HandError("\(e.label) would not take focus") }
+        let board = NSPasteboard.general
+        let saved = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
+            let copy = NSPasteboardItem()
+            for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        }
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setString("", forType: .init("org.nspasteboard.TransientType")) // Clipboard managers skip these.
+        board.clearContents(); board.writeObjects([item])
+        let ours = board.changeCount
+        defer {
+            usleep(250_000)
+            if board.changeCount == ours { board.clearContents(); if !saved.isEmpty { board.writeObjects(saved) } }
+        }
+        if replacing { KeyCombo("cmd+a")?.post(to: snap.pid) } else { KeyCombo("cmd+down")?.post(to: snap.pid) }
+        usleep(30000)
+        KeyCombo("cmd+v")?.post(to: snap.pid)
+        usleep(120_000)
+    }
+
+    private func focus(_ e: Element, _ snap: Snapshot) throws {
+        if AX.set(e.ref, kAXFocusedAttribute, kCFBooleanTrue) == .success { return }
+        try mouse(e, snap)
+    }
+
+    func press(_ combo: KeyCombo, pid: pid_t) throws {
+        if allowForeground { try bringForward(pid) }
+        combo.post(to: pid)
+    }
+
+    func scroll(down: Bool, at e: Element?, _ snap: Snapshot) throws {
+        // Find the scroll area: around the given element, or the largest one in the window.
+        var area: AXUIElement?
+        if let e {
+            var p: AXUIElement? = e.ref
+            while let x = p, area == nil {
+                if AX.string(x, kAXRoleAttribute) == "AXScrollArea" { area = x }
+                p = AX.element(x, kAXParentAttribute)
+            }
+        } else {
+            var queue = [snap.window], seen = 0, best: CGFloat = 0
+            while !queue.isEmpty, seen < 400 {
+                let x = queue.removeFirst(); seen += 1
+                if AX.string(x, kAXRoleAttribute) == "AXScrollArea", let f = AX.frame(x) {
+                    if f.width * f.height > best { best = f.width * f.height; area = x }
+                    continue
+                }
+                queue += AX.elements(x, kAXChildrenAttribute)
+            }
+        }
+        if let area, let bar = AX.element(area, kAXVerticalScrollBarAttribute), let old = AX.get(bar, kAXValueAttribute) as? NSNumber,
+           let view = AX.frame(area) {
+            let content = AX.elements(area, kAXChildrenAttribute).compactMap { AX.frame($0)?.height }.max() ?? view.height * 4
+            let step = content > view.height ? Double(view.height * 0.85 / (content - view.height)) : 1
+            let new = min(1, max(0, old.doubleValue + (down ? step : -step)))
+            if new == old.doubleValue { throw HandError("already at the \(down ? "bottom" : "top")") }
+            if AX.set(bar, kAXValueAttribute, NSNumber(value: new)) == .success {
+                usleep(60000)
+                if let now = AX.get(bar, kAXValueAttribute) as? NSNumber, abs(now.doubleValue - old.doubleValue) > 0.0001 { return }
+            }
+        }
+        // Otherwise turn the wheel over the window.
+        guard let f = area.flatMap({ AX.frame($0) }) ?? AX.frame(snap.window) else { throw HandError("nothing to scroll") }
+        let ev = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 1,
+                         wheel1: Int32((down ? -0.8 : 0.8) * f.height), wheel2: 0, wheel3: 0)
+        ev?.location = CGPoint(x: f.midX, y: f.midY)
+        ev?.setIntegerValueField(.eventSourceUserData, value: ownEventTag)
+        ev?.postToPid(snap.pid)
+    }
+
+    static func tidy(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Menu commands run without opening the menu, so they work in the background.
+    func menu(_ path: [String], pid: pid_t) throws {
+        guard var node = AX.element(AX.app(pid), kAXMenuBarAttribute) else { throw HandError("this app has no menu bar") }
+        for (i, want) in path.enumerated() {
+            var items = AX.elements(node, kAXChildrenAttribute)
+            if let m = items.first, items.count == 1, AX.string(m, kAXRoleAttribute) == "AXMenu" { items = AX.elements(m, kAXChildrenAttribute) }
+            let titles = items.map { AX.string($0, kAXTitleAttribute) ?? "" }
+            guard let k = titles.firstIndex(where: { Self.tidy($0) == Self.tidy(want) }) else {
+                let list = titles.filter { !$0.isEmpty && $0 != "Apple" }.prefix(40).map { ScreenReader.clean($0, 40) }.joined(separator: ", ")
+                throw HandError("no menu item \"\(want)\". There is: \(list)")
+            }
+            node = items[k]
+            if i == path.count - 1 {
+                if (AX.get(node, kAXEnabledAttribute) as? Bool) == false { throw HandError("the menu item \"\(want)\" is disabled") }
+                let r = AX.perform(node, kAXPressAction)
+                guard r == .success || r == .cannotComplete else { throw HandError("the menu item \"\(want)\" did not respond") }
+            }
+        }
+    }
+
+    func bringForward(_ pid: pid_t) throws {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { throw HandError("the app has quit") }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return }
+        guard allowForeground else { throw HandError("this needs the app in front, and background-only mode is on") }
+        AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
+        app.activate()
+        for _ in 0..<40 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { usleep(40000); return }
+            usleep(20000)
+        }
+        throw HandError("could not bring the app to the front")
+    }
+
+    // MARK: Opening things
+
+    /// Every installed app by lowercased name, as shown in Finder and as named on disk.
+    public static let installed: [String: URL] = {
+        var map: [String: URL] = [:]
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var dirs = ["/System/Library/CoreServices/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications", "/Applications/Utilities", home + "/Applications"]
+        dirs += (try? FileManager.default.contentsOfDirectory(atPath: "/Applications").filter { !$0.hasSuffix(".app") && !$0.hasPrefix(".") }.map { "/Applications/" + $0 }) ?? []
+        for d in dirs {
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: d)) ?? [] where f.hasSuffix(".app") {
+                let url = URL(fileURLWithPath: d + "/" + f)
+                map[String(f.dropLast(4)).lowercased()] = url
+                map[FileManager.default.displayName(atPath: url.path).lowercased()] = url
+            }
+        }
+        map["finder"] = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        return map
+    }()
+
+    public static func running(named name: String) -> NSRunningApplication? {
+        let n = name.lowercased()
+        return NSWorkspace.shared.runningApplications.first {
+            $0.activationPolicy != .prohibited && ($0.localizedName?.lowercased() == n || $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == n)
+        }
+    }
+
+    static func webURL(_ s: String) -> URL? {
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https", u.host != nil else { return nil }
+        return u
+    }
+
+    /// Opens or switches to an app, or opens a web address in the default browser. Returns the process to work in.
+    func open(_ what: String) async throws -> pid_t {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = allowForeground
+        let app: NSRunningApplication
+        if let url = Self.webURL(what) {
+            app = try await NSWorkspace.shared.open(url, configuration: config)
+        } else if let r = Self.running(named: what), AX.window(of: r.processIdentifier) != nil {
+            if allowForeground { try bringForward(r.processIdentifier) }
+            return r.processIdentifier
+        } else if let url = Self.installed[what.lowercased()] ?? Self.running(named: what)?.bundleURL {
+            app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+        } else {
+            throw HandError("no app called \"\(what)\" is installed")
+        }
+        for _ in 0..<60 {
+            if AX.window(of: app.processIdentifier) != nil { return app.processIdentifier }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw HandError("\(app.localizedName ?? what) opened, but has no window on this desktop")
+    }
+}

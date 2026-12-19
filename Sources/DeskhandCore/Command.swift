@@ -1,0 +1,99 @@
+import Foundation
+
+/// The whole vocabulary the planner can use. Anything else is rejected, never guessed at.
+public enum Command: Equatable {
+    case click(Int)
+    case mouse(Int)
+    case type(Int, String)
+    case append(Int, String)
+    case choose(Int, String)
+    case press(String)
+    case scroll(down: Bool, Int?)
+    case menu([String])
+    case open(String)
+    case find(String)
+    case look
+    case wait(Int)
+    case say(String)
+    case ask(String)
+    case done(String)
+    case fail(String)
+
+    /// True when the command changes something on screen.
+    var acts: Bool {
+        switch self {
+        case .click, .mouse, .type, .append, .choose, .press, .scroll, .menu, .open, .find: true
+        default: false
+        }
+    }
+}
+
+public struct ParsedLine: Equatable {
+    public let command: Command
+    /// The planner marked this step as hard to undo. It can only add caution, never remove it.
+    public let flagged: Bool
+}
+
+public struct ParseError: Error, CustomStringConvertible {
+    public let description: String
+}
+
+public enum CommandParser {
+    /// Returns nil for blank lines and code fences.
+    public static func parse(_ raw: String) throws -> ParsedLine? {
+        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty || line.hasPrefix("```") { return nil }
+        let flagged = line.hasPrefix("!")
+        if flagged { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        let verb = parts[0].lowercased(), rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+
+        func bad(_ why: String) -> ParseError { ParseError(description: "could not read \"\(line.prefix(120))\": \(why)") }
+        func id(_ s: String) throws -> Int {
+            guard let n = Int(s.trimmingCharacters(in: CharacterSet(charactersIn: "[]# "))), n >= 0 else { throw bad("expected an element number") }
+            return n
+        }
+        func text(_ s: String) throws -> String {
+            let t = s.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("\"") else { return t }
+            guard t.count >= 2, t.hasSuffix("\""), let d = t.data(using: .utf8),
+                  let v = try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed) as? String
+            else { throw bad("the quoted text is not a valid JSON string") }
+            return v
+        }
+        func idAndText() throws -> (Int, String) {
+            let p = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            guard p.count == 2, p[1].hasPrefix("\"") else { throw bad("expected a number and then quoted text") }
+            return (try id(p[0]), try text(p[1]))
+        }
+        func required(_ s: String) throws -> String { if s.isEmpty { throw bad("something is missing after \(verb)") }; return s }
+
+        let command: Command
+        switch verb {
+        case "click": command = .click(try id(rest))
+        case "mouse": command = .mouse(try id(rest))
+        case "type": let (n, t) = try idAndText(); command = .type(n, t)
+        case "append": let (n, t) = try idAndText(); command = .append(n, t)
+        case "choose": let (n, t) = try idAndText(); command = .choose(n, t)
+        case "press": command = .press(try required(text(rest)))
+        case "scroll":
+            let p = rest.split(separator: " ").map(String.init)
+            guard let d = p.first?.lowercased(), d == "up" || d == "down" else { throw bad("say scroll up or scroll down") }
+            command = .scroll(down: d == "down", p.count > 1 ? try id(p[1]) : nil)
+        case "menu":
+            let path = try text(rest).components(separatedBy: " > ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard path.count >= 2 else { throw bad("expected a path such as \"File > Save\"") }
+            command = .menu(path)
+        case "open": command = .open(try required(text(rest)))
+        case "find": command = .find(try required(text(rest)))
+        case "look": command = .look
+        case "wait": command = .wait(min(max(Int(rest) ?? 500, 50), 5000))
+        case "say": command = .say(try required(text(rest)))
+        case "ask": command = .ask(try required(text(rest)))
+        case "done": command = .done(try text(rest))
+        case "fail": command = .fail(try text(rest))
+        default: throw bad("unknown command")
+        }
+        return ParsedLine(command: command, flagged: flagged)
+    }
+}

@@ -1,0 +1,117 @@
+import Foundation
+
+public enum Verdict: Equatable {
+    case allow
+    case ask(String)
+    case refuse(String)
+}
+
+/// Fixed rules, checked in code before every action. The planner and the local model can add caution but never remove it.
+/// Labels come from the real control on screen, not from what the planner calls it.
+public enum Safety {
+    /// English first, then the same handful of verbs in other common interface languages.
+    static let risky = try! NSRegularExpression(pattern: "\\b(" + [
+        "send", "submit", "post", "publish", "tweet", "share", "pay", "buy", "purchase", "place order", "order now", "checkout", "check out", "donate",
+        "subscribe", "unsubscribe", "transfer", "withdraw", "confirm", "delete", "remove", "erase", "trash", "bin", "discard", "don.?t save", "empty",
+        "reset", "restore", "overwrite", "replace", "replace all", "uninstall", "install", "allow", "grant", "authori[sz]e", "approve", "accept", "agree",
+        "sign out", "log out", "sign and", "invite", "book now", "reserve", "apply now", "merge", "deploy", "revoke", "terminate", "destroy", "nuke", "wipe", "close account", "cancel subscription", "cancel plan", "cancel membership", "go live", "shut down", "restart", "report spam",
+        "lähetä", "poista", "maksa", "osta", "tilaa", "julkaise", "vahvista", "hyväksy", "jaa",
+        "skicka", "ta bort", "radera", "betala", "köp", "publicera", "godkänn",
+        "senden", "löschen", "kaufen", "bezahlen", "bestellen", "veröffentlichen", "bestätigen",
+        "envoyer", "supprimer", "payer", "acheter", "commander", "publier", "confirmer",
+        "enviar", "eliminar", "borrar", "pagar", "comprar", "publicar", "confirmar", "invia", "elimina", "paga", "acquista",
+    ].joined(separator: "|") + ")\\b", options: .caseInsensitive)
+
+    /// Words that are only risky as the whole label: "Order" buys something, "Sort order" does not.
+    static let riskyAlone: Set<String> = ["order", "book", "sign", "block", "report", "apply", "erase…", "format", "ok to delete", "varaa", "boka", "buchen"]
+
+    /// Return in one of these is a search, not a message.
+    static let searchLike = try! NSRegularExpression(pattern: "search|address|url|find|filter|go to|location|look up|haku|sök|suche|recherche|buscar", options: .caseInsensitive)
+
+    static let shells: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
+                                      "org.alacritty", "com.github.wez.wezterm", "com.apple.ScriptEditor2", "com.apple.Automator"]
+    public static let ownBundleID = "dev.deskhand.app"
+    static let vaults: Set<String> = ["com.1password.1password", "com.agilebits.onepassword7", "com.apple.Passwords", "com.apple.keychainaccess",
+                                      "com.bitwarden.desktop", "com.dashlane.dashlanephonefinal", "com.lastpass.LastPass", "org.keepassxc.keepassxc"]
+
+    static func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
+        r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// A long row or link is content ("Please delete the old file, Sam"). Opening it is navigation.
+    static func soundsRisky(_ e: Element) -> Bool {
+        let words = e.name.split(separator: " ").count
+        switch e.kind {
+        case "row", "cell": if words > 3 { return false }
+        case "link": if words > 6 { return false }
+        default: break
+        }
+        return matches(risky, e.name) || riskyAlone.contains(Hands.tidy(e.name))
+    }
+
+    public static func judge(_ line: ParsedLine, element: Element?, focused: Element?, bundleID: String, appName: String) -> Verdict {
+        let c = line.command
+        guard c.acts else { return .allow }
+        if bundleID == ownBundleID { return .refuse("Deskhand does not operate itself, so it can never approve its own actions") }
+        if vaults.contains(bundleID) {
+            if case .open = c { return .allow }
+            return .refuse("\(appName) holds passwords, so it is off limits")
+        }
+        if let e = element, e.secure { return .refuse("password fields are for the user to fill in") }
+
+        var reason: String?
+        switch c {
+        case .click, .mouse:
+            if let e = element, soundsRisky(e) { reason = "click \(e.label)" }
+            if let e = element, bundleID == "com.apple.systempreferences", ["checkbox", "switch", "button", "popup", "radio"].contains(e.kind) { reason = "use \(e.label) in System Settings" }
+        case .find(let what):
+            if matches(risky, what) { reason = "click \"\(what)\"" }
+        case .choose(_, let option):
+            if matches(risky, option) || element.map(soundsRisky) == true { reason = "choose \"\(option)\" in \(element?.label ?? "a list")" }
+        case .menu(let path):
+            if path.contains(where: { matches(risky, $0) }) { reason = "choose \(path.joined(separator: " > "))" }
+        case .type(_, let t):
+            if let e = element, e.valueLength > 200 { reason = "replace \(e.valueLength) characters in \(e.label) with \(t.count) new ones" }
+        case .press(let s):
+            guard let k = KeyCombo(s) else { break }
+            let inText = focused?.isText ?? false
+            if k.key == "return" {
+                let search = focused.map { $0.kind == "searchfield" || matches(searchLike, $0.name) } ?? false
+                if !search || k.flags.contains(.maskCommand) { reason = "press \(s)" + (focused.map { " in \($0.label)" } ?? "") + ", which may send or confirm something" }
+            }
+            if ["delete", "forwarddelete"].contains(k.key), !inText || k.flags.contains(.maskCommand) { reason = "press \(s), which may delete something" }
+            if k.flags.contains(.maskCommand), ["q", "w"].contains(k.key) { reason = "press \(s), which closes things" }
+        case .open(let what):
+            // A page that tricks the planner could try to smuggle data out in a long address.
+            if what.contains("://"), let u = Hands.webURL(what), (u.query?.count ?? 0) + (u.fragment?.count ?? 0) > 120 { reason = "open a long web address on \(u.host ?? "?")" }
+        default: break
+        }
+        if reason == nil, shells.contains(bundleID) {
+            switch c {
+            case .type, .append, .choose, .press, .click, .mouse, .menu: reason = "act in \(appName), where text can run as a program"
+            default: break
+            }
+        }
+        if reason == nil, line.flagged { reason = describe(c, element) }
+        return reason.map { .ask($0) } ?? .allow
+    }
+
+    static func describe(_ c: Command, _ e: Element?) -> String {
+        let what = e?.label ?? "a control"
+        return switch c {
+        case .click: "click \(what)"
+        case .mouse: "click \(what) with the mouse"
+        case .type(_, let t): "type \"\(t.prefix(200))\" into \(what)"
+        case .append(_, let t): "add \"\(t.prefix(200))\" to \(what)"
+        case .choose(_, let o): "choose \"\(o)\" in \(what)"
+        case .press(let k): "press \(k)"
+        case .scroll(let d, _): "scroll \(d ? "down" : "up")"
+        case .menu(let p): "choose \(p.joined(separator: " > "))"
+        case .open(let a): "open \(a)"
+        case .find(let d): "find and click \"\(d)\""
+        case .look: "take a screenshot of the window"
+        case .wait(let ms): "wait \(ms) ms"
+        case .say(let t), .ask(let t), .done(let t), .fail(let t): t
+        }
+    }
+}
