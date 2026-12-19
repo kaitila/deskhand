@@ -1,6 +1,7 @@
 import AppKit
 import DeskhandCore
 import ScreenCaptureKit
+import SwiftUI
 
 /// Ways to look at and measure the overlay without taking over the screen. Debug builds only.
 @MainActor
@@ -87,6 +88,16 @@ enum Rehearsal {
             let rep = NSBitmapImageRep(cgImage: c.makeImage()!)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/\(name).png"))
         }
+        func panel<V: View>(_ v: V, _ name: String) {
+            let h = NSHostingView(rootView: v); h.frame = CGRect(origin: .zero, size: h.fittingSize)
+            let w = NSWindow(contentRect: h.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = h; h.layoutSubtreeIfNeeded()
+            guard let rep = h.bitmapImageRepForCachingDisplay(in: h.bounds) else { return }
+            h.cacheDisplay(in: h.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/\(name).png"))
+        }
+        panel(ApprovalView(question: "May I click button \"Send\"?") { _ in }, "p-approval")
+        panel(ApprovalView(question: "May I replace 812 characters in textarea \"Notes\" with 64 new ones: \"Groceries: milk, oats, apples and a large bag of coffee beans\"?") { _ in }, "p-approval-long")
+        panel(TypeView(prompt: "What should I do?", submit: { _ in }, close: {}), "p-type")
         await wait(0.6); shoot("1-listening")
         o.tone = .hearing; o.level = 0.7; o.hud.hearing("Hey, open email. Now write a message to Sam that lunch is at"); await wait(0.5); shoot("2-hearing")
         o.level = 0; o.tone = .working; o.hud.filed(); o.hud.show([job(1, "Open email", .done), job(2, "Write a message to Sam that lunch is at noon on Friday", .doing), job(3, "Then archive the newsletter", .waiting)])

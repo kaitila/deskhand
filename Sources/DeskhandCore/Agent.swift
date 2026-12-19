@@ -248,6 +248,20 @@ public final class Agent: @unchecked Sendable {
         if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
     }
 
+    /// Lets the user finish typing or dragging before doing anything they would feel. Working in another app's window disturbs nobody.
+    private func waitForUser(_ c: Command, _ pid: pid_t?) async throws {
+        guard c.acts, hands.allowForeground else { return }
+        let pointer: Bool, anywhere: Bool
+        switch c {
+        case .mouse, .find: (pointer, anywhere) = (true, true)
+        case .press, .open: (pointer, anywhere) = (false, true)
+        default: (pointer, anywhere) = (false, false)
+        }
+        guard anywhere || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        let end = Date().addingTimeInterval(20)
+        while Presence.isBusy(needPointer: pointer), Date() < end, !isStopped { try await Task.sleep(for: .milliseconds(40)) }
+    }
+
     private func perform(_ line: ParsedLine, _ t: Task_) async throws {
         try await waitWhileHeld()
         var element: Element?
@@ -290,6 +304,7 @@ public final class Agent: @unchecked Sendable {
             }
         case .allow: break
         }
+        if !options.dryRun { try await waitForUser(line.command, t.pid) }
         try await waitWhileHeld()
 
         ui?.show(.step((options.dryRun ? "would " : "") + description))

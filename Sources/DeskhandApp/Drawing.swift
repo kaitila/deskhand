@@ -41,7 +41,7 @@ final class Blob {
         let base: CGFloat = resting ? 8 : tone == .needsYou ? 17 + 1.5 * sin(t * 5) : tone == .working ? 13 : 14
         let want = base + smooth * 13, k = dt == 0 ? 1 : min(1, dt * 11)
         radius += (want - radius) * k
-        wobble += ((resting ? 0.035 : 0.06 + smooth * 0.16) - wobble) * k
+        wobble += ((resting ? 0.035 : 0.05 + smooth * 0.085) - wobble) * k
 
         let (a, b) = Self.palette(tone)
         func mix(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * min(1, k * 0.7) }
@@ -54,7 +54,7 @@ final class Blob {
         var pts: [CGPoint] = []
         for i in 0..<n {
             let th = CGFloat(i) / CGFloat(n) * 2 * .pi
-            var r = 1 + wobble * (sin(3 * th + t * spin) + 0.7 * sin(2 * th - t * spin * 1.3 + 1) + 0.45 * sin(5 * th + t * spin * 1.9 + 2))
+            var r = 1 + wobble * (sin(2 * th - t * spin * 1.3 + 1) + 0.75 * sin(3 * th + t * spin) + 0.3 * sin(4 * th - t * spin * 1.7 + 2))
             let along = cos(th - back)
             if along > 0 { r += tail * pow(along, 4) } else { r -= 0.12 * tail * -along }
             r *= 1 - 0.14 * tail * abs(sin(th - back))

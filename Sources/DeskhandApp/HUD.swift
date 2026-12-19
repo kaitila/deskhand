@@ -71,7 +71,7 @@ struct HUDView: View {
                 .foregroundStyle(.white.opacity(c.state == .waiting || c.state == .done ? 0.72 : 1))
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Capsule().fill(c.state == .doing ? Color(red: 0.36, green: 0.2, blue: 0.86).opacity(0.94) : Color(white: 0.1).opacity(0.84)))
-                .transition(.move(edge: hud.right ? .leading : .trailing).combined(with: .opacity))
+                .transition(.scale(scale: 0.92, anchor: anchor).combined(with: .opacity))
             }
             if hud.below { Spacer(minLength: 0) }
         }

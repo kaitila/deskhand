@@ -110,10 +110,7 @@ public final class Hands {
 
     func mouse(at p: CGPoint, pid: pid_t) throws {
         try bringForward(pid)
-        var hit: AXUIElement?, owner: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
-              let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid
-        else { throw HandError("something else covers that spot") }
+        guard Self.owner(at: p) == pid else { throw HandError("something else covers that spot") }
         let back = CGEvent(source: nil)?.location
         let source = CGEventSource(stateID: .hidSystemState)
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
@@ -123,6 +120,20 @@ public final class Hands {
             usleep(12000)
         }
         if let back { CGWarpMouseCursorPosition(back) }
+    }
+
+    /// The app whose window a click at this point would reach. Our own drawings let clicks through, so they do not count.
+    static func owner(at p: CGPoint) -> pid_t? {
+        var hit: AXUIElement?, owner: pid_t = 0
+        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit,
+           AXUIElementGetPid(hit, &owner) == .success, owner != getpid() { return owner }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in windows {
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.contains(p) else { continue }
+            return pid
+        }
+        return nil
     }
 
     func type(_ text: String, into e: Element, _ snap: Snapshot, append: Bool) throws {

@@ -137,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
 
         if case .confirming(let action) = mood {
             let at = overlay.cursorPoint ?? NSEvent.mouseLocation, screen = NSScreen.screens.first { $0.frame.contains(at) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-            approval.show(ApprovalView(question: "May I \(action)?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
+            approval.show(ApprovalView(question: "May I \(action.replacingOccurrences(of: "click button ", with: "press ").replacingOccurrences(of: "click menuitem ", with: "choose "))?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
         } else { approval.orderOut(nil) }
         overlay.hud.holdReply = if case .asking = mood { true } else { false }
         if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil { type() } }
