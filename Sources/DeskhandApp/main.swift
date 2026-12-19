@@ -9,7 +9,8 @@ final class SmallPanel: NSPanel {
     var wantsKeys = false
     init() {
         super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-        isOpaque = false; backgroundColor = .clear; hasShadow = true; hidesOnDeactivate = false; level = .screenSaver; isReleasedWhenClosed = false
+        isOpaque = false; backgroundColor = .clear; hasShadow = true; hidesOnDeactivate = false; isReleasedWhenClosed = false
+        level = .init(NSWindow.Level.screenSaver.rawValue - 1) // Under the blob, so you can see where you click.
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     }
     func show<V: View>(_ view: V, near p: CGPoint, on screen: CGRect) {
@@ -47,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         conductor = Conductor(hands: Hands(), checker: nil) { try ClaudePlanner() }
         conductor.stage = self
         conductor.onSleep = { [weak self] in self?.sleep() }
+        conductor.revive = { [weak self] in self?.checker = try? Checker(); return self?.checker }
         conductor.whereabouts = {
             let front = NSWorkspace.shared.frontmostApplication, p = NSEvent.mouseLocation
             return (front?.processIdentifier == getpid() ? nil : front?.processIdentifier, CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y))
@@ -111,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         e.onLevel = { [weak self] l in DispatchQueue.main.async { self?.overlay.level = CGFloat(l) } }
         e.onPartial = { [weak self] s in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = true; self.conductor.hearing(s); self.setTone() } }
         e.onUtterance = { [weak self] u in DispatchQueue.main.async { guard let self else { return }; self.hearingNow = false; self.setTone(); Task { await self.conductor.heard(u) } } }
+        e.onTrouble = { [weak self] why in DispatchQueue.main.async { guard let self, self.ear === e else { return }; self.micOff = why; self.overlay.hud.say("I lost the microphone: \(why). Press ⌃⌥Space twice to try again.", important: true) } }
         e.expect(Array(Hands.installed.keys) + NSWorkspace.shared.runningApplications.compactMap(\.localizedName))
         Task {
             do {
@@ -140,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
             approval.show(ApprovalView(question: "May I \(action.replacingOccurrences(of: "click button ", with: "press ").replacingOccurrences(of: "click menuitem ", with: "choose "))?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
         } else { approval.orderOut(nil) }
         overlay.hud.holdReply = if case .asking = mood { true } else { false }
-        if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil { type() } }
+        if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil, !typing.isVisible { type() } }
     }
     private func setTone() {
         overlay.tone = switch shownMood {
@@ -180,12 +183,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         if !overlay.isOn { wake() }
         let p = NSEvent.mouseLocation, screen = NSScreen.screens.first { $0.frame.contains(p) }?.visibleFrame ?? .zero
         typing.wantsKeys = true
+        let opened = Date()
         var prompt = "What should I do?"
         if case .asking(let q) = conductor.mood { prompt = q }
         typing.show(TypeView(prompt: prompt, submit: { [weak self] s in
             guard let self else { return }
             self.typing.orderOut(nil)
-            Task { await self.conductor.typed(s) }
+            Task { await self.conductor.typed(s, since: opened) }
         }, close: { [weak self] in self?.typing.orderOut(nil) }), near: p, on: screen)
     }
 

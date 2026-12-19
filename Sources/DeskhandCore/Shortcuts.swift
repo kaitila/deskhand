@@ -45,7 +45,9 @@ public enum Shortcuts {
             var name = String(s.dropFirst(p.count))
             for q in ["the ", "my ", "up "] where name.hasPrefix(q) { name = String(name.dropFirst(q.count)) }
             if name.hasSuffix(" app") { name = String(name.dropLast(4)) }
+            if name.range(of: "^[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(com|org|net|io|ai|app|dev|fi|eu|uk|de|se|fr|es|it|co|gov|edu)$", options: .regularExpression) != nil { return .open("https://" + name) }
             if let app = usual(name) { return .open(app) }
+            if mailWords.contains(name) || browserWords.contains(name) { return nil } // Not the app called Mail, then. Claude knows the notes.
             if let app = Hands.app(called: name) { return .open(app) }
             return nil
         }
@@ -56,15 +58,15 @@ public enum Shortcuts {
         return nil
     }
 
+    private static let mailWords: Set<String> = ["email", "emails", "e-mail", "mail", "inbox", "email inbox", "mailbox"], browserWords: Set<String> = ["browser", "web browser", "internet"]
     /// "Email" means whichever app the user has chosen for it, unless their notes say something about it.
     private static func usual(_ name: String) -> String? {
-        let mailWords: Set<String> = ["email", "emails", "e-mail", "mail", "inbox", "email inbox", "mailbox"]
         guard !Notes.text.lowercased().contains(name) else { return nil }
         if mailWords.contains(name) {
             guard let m = DefaultApp.mail, m.url != DefaultApp.browser?.url else { return nil } // Webmail: let Claude find it.
             return m.name
         }
-        if ["browser", "web browser", "internet"].contains(name) { return DefaultApp.browser?.name }
+        if browserWords.contains(name) { return DefaultApp.browser?.name }
         return nil
     }
 }

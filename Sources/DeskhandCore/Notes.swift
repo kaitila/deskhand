@@ -3,7 +3,7 @@ import Foundation
 /// What the user wants remembered, in a plain text file they can read and edit.
 public enum Notes {
     public static var file: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/deskhand/notes.txt")
-    private static var raw: String { (try? String(contentsOf: file, encoding: .utf8)) ?? "" }
+    private static var raw: String { (try? Data(contentsOf: file)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
     /// Lines starting with # are comments.
     public static var text: String { raw.split(separator: "\n").filter { !$0.hasPrefix("#") }.joined(separator: "\n") }
 
@@ -24,7 +24,11 @@ public enum Notes {
     }
     public static func add(_ line: String) {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        // Adds to the end and never rewrites, whatever the file holds.
+        guard let h = try? FileHandle(forWritingTo: file), let end = try? h.seekToEnd() else { return }
+        defer { try? h.close() }
         let old = raw
-        try? (old + (old.isEmpty || old.hasSuffix("\n") ? "" : "\n") + ScreenReader.clean(line, 300) + "\n").write(to: file, atomically: true, encoding: .utf8)
+        try? h.write(contentsOf: Data(((end == 0 || old.hasSuffix("\n") ? "" : "\n") + ScreenReader.clean(line, 300) + "\n").utf8))
     }
 }

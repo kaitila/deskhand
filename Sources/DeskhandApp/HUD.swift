@@ -10,7 +10,8 @@ final class HUD: ObservableObject {
     @Published var chips: [Chip] = []
     @Published var right = true
     @Published var below = true
-    var holdReply = false              // A question stays up while you answer it.
+    /// A question stays up while you answer it.
+    var holdReply = false { didSet { if oldValue, !holdReply { hush() } } }
     private var hideWords: Task<Void, Never>?, hideReply: Task<Void, Never>?, hideChips: Task<Void, Never>?
 
     func hearing(_ s: String) {
@@ -27,7 +28,7 @@ final class HUD: ObservableObject {
         set { self.reply = s }
         // Long enough to read twice, so it neither vanishes too soon nor lingers.
         let reading = Double(s.split(separator: " ").count) * 0.42
-        hideReply = after(important ? 3.5 + reading : 1.8 + reading * 0.6) { $0.reply = "" }
+        hideReply = after(important ? 3.5 + reading : 1.8 + reading * 0.6) { if !$0.holdReply { $0.reply = "" } }
     }
     func hush() { hideReply?.cancel(); set { self.reply = "" } }
 

@@ -122,14 +122,14 @@ public final class Hands {
         if let back { CGWarpMouseCursorPosition(back) }
     }
 
-    /// The app whose window a click at this point would reach. Our own drawings let clicks through, so they do not count.
+    /// The app whose window a click at this point would reach. Our drawings, on the screen saver level, let clicks through, so they do not count.
     static func owner(at p: CGPoint) -> pid_t? {
         var hit: AXUIElement?, owner: pid_t = 0
         if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit,
            AXUIElementGetPid(hit, &owner) == .success, owner != getpid() { return owner }
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for w in windows {
-            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid() || w[kCGWindowLayer as String] as? Int != NSWindow.Level.screenSaver.rawValue, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
                   let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.contains(p) else { continue }
             return pid
         }
@@ -180,6 +180,11 @@ public final class Hands {
         for part in words.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace) {
             if !pattern.isEmpty { pattern += "\\s+" }
             pattern += NSRegularExpression.escapedPattern(for: String(part)).replacingOccurrences(of: "['\"’‘“”]", with: "['\"’‘“”]", options: .regularExpression).replacingOccurrences(of: "[‹<]", with: "[‹<]", options: .regularExpression).replacingOccurrences(of: "[›>]", with: "[›>]", options: .regularExpression)
+        }
+        // Spaces and line breaks quoted at either end belong to the words too.
+        if !pattern.isEmpty {
+            let lead = words.prefix { $0.isWhitespace }.count, trail = words.reversed().prefix { $0.isWhitespace }.count
+            if lead > 0 { pattern = "\\s{\(lead)}" + pattern }; if trail > 0 { pattern += "\\s{\(trail)}" }
         }
         let found = (try? NSRegularExpression(pattern: pattern).matches(in: text, range: NSRange(text.startIndex..., in: text))) ?? []
         guard let first = found.first, !pattern.isEmpty else { throw HandError("the words \"\(words.prefix(60))\" are not in that field") }

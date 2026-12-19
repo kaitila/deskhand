@@ -51,14 +51,17 @@ public final class Conductor: AgentUI {
     public private(set) var lastActivity = Date.distantPast
     /// Set when the user asks us to stop listening.
     public var onSleep: () -> Void = {}
+    /// Starts the local model again after it died.
+    public var revive: () -> Checker? = { nil }
 
     private var agent: Agent!
     private var checker: Checker?
     private var runner: Task<Void, Never>?
     private var nextID = 1
     private var marks: [Mark] = []
-    private var confirmation: (id: Int, shown: Date, reply: CheckedContinuation<Reply, Never>)?
-    private var question: (shown: Date, reply: CheckedContinuation<String?, Never>)?
+    private var confirmation: (id: Int, action: String, shown: Date, reply: CheckedContinuation<Reply, Never>)?
+    private var question: (id: Int, text: String, shown: Date, reply: CheckedContinuation<String?, Never>)?
+    private var patience: Task<Void, Never>?, tail: Task<Void, Never>?
     private var latest = "", listening = false, weighing = false, weighed = 0, utterance = 0
     private var pausedByUser = false, lastAnswer = Date.distantPast, lastFiled = Date.distantPast, confidence = 1.0
 
@@ -86,8 +89,14 @@ public final class Conductor: AgentUI {
     public func hearing(_ partial: String) {
         caption(partial)
         guard isWorking, !pausedByUser else { return }
+        if partial.isEmpty { agent.hold(false); return } // It was a cough, not a "no".
         let first = Shortcuts.plain(partial).split(separator: " ").first.map(String.init) ?? partial.lowercased()
-        if ["stop", "wait", "no", "hold", "pause", "actually", "cancel", "don't", "never"].contains(first) { agent.hold(true) }
+        if ["stop", "wait", "no", "hold", "pause", "actually", "cancel", "don't", "never"].contains(first) {
+            agent.hold(true)
+            // In case nothing follows.
+            let turn = utterance
+            Task { try? await Task.sleep(for: .seconds(6)); if turn == utterance, !pausedByUser { agent.hold(false) } }
+        }
     }
 
     /// Shows the words only if they seem to be for us, so a conversation in the room does not get subtitles.
@@ -124,6 +133,7 @@ public final class Conductor: AgentUI {
             lastActivity = Date()
             if current != nil { skip() } else if let w = waiting.last { finish(w.id, .dropped) }
             return
+        case .pause where confirmation != nil || question != nil: extend(); return // Already waiting. Give them more time.
         case .pause: if isWorking { pausedByUser = true; agent.hold(true); mood = .paused }; return
         case .resume where pausedByUser: resume(); return
         case .sleep: stopEverything(); onSleep(); return
@@ -139,10 +149,24 @@ public final class Conductor: AgentUI {
                 return
             }
             if Self.isFiller(words) { stage?.bubble("Say yes or no", important: true); return }
-            if await isForUs(words, strict: true) { lastActivity = Date(); answer(.instead(words)) }
+        }
+        // The rest may wait for the local model, so it goes in the order it was said.
+        let before = tail, mine = Task { await before?.value; await consider(u, plain) }
+        tail = mine
+        await mine.value
+    }
+    private func consider(_ u: Utterance, _ plain: String) async {
+        let words = u.text
+        if let c = confirmation, u.began > c.shown {
+            if await isForUs(words, strict: true), confirmation?.id == c.id { lastActivity = Date(); answer(.instead(words)) } else { stage?.caption("") }
             return
         }
-        if let q = question, u.began > q.shown { lastActivity = Date(); answerQuestion(words); return }
+        if let q = question, u.began > q.shown {
+            if Self.isFiller(words), !Self.isYes(words), plain != "okay", plain != "ok" { return }
+            if let checker, checker.isReady, await !checker.isAnswer(words, to: q.text) { stage?.detail("not an answer: \(words)"); stage?.caption(""); return }
+            if question?.id == q.id { lastActivity = Date(); answerQuestion(words) }
+            return
+        }
 
         // A yes with nothing to approve: the tail of the last answer, or not for us.
         if Self.isYes(words), Date().timeIntervalSince(lastAnswer) < 4 || !plain.contains("it") { return }
@@ -160,13 +184,13 @@ public final class Conductor: AgentUI {
     }
 
     /// Typing needs no guessing about who it is for.
-    public func typed(_ words: String) async {
+    public func typed(_ words: String, since: Date = Date()) async {
         switch Self.control(Shortcuts.plain(words)) {
         case .none: break
         default: await heard(Utterance(words)); return
         }
-        if confirmation != nil { answer(Self.isYes(words) ? .yes : Self.isNo(Shortcuts.plain(words)) ? .no : .instead(words)); return }
-        if question != nil { answerQuestion(words); return }
+        if let c = confirmation, since > c.shown { answer(Self.isYes(words) ? .yes : Self.isNo(Shortcuts.plain(words)) ? .no : .instead(words)); return }
+        if let q = question, since > q.shown { answerQuestion(words); return }
         file(words)
         if isWorking, Self.soundsLikeCorrection(words) { agent.reconsider() }
     }
@@ -189,7 +213,16 @@ public final class Conductor: AgentUI {
     private func isForUs(_ words: String, strict: Bool) async -> Bool {
         confidence = 1
         if Shortcuts.match(words) != nil || Self.callsUs(words) { return true }
-        guard let checker, let p = await checker.isRequest(words) else { return true }
+        guard let checker else { return true }
+        // Without the local model there is nothing to ask, and everything goes to Claude. If it is only slow or has crashed, private talk must not slip through meanwhile.
+        if !checker.isReady { _ = await checker.waitUntilReady(seconds: 12) }
+        guard checker.everReady else { return true }
+        var answer = await checker.isRequest(words)
+        if answer == nil {
+            if checker.isDead, let new = revive() { use(new); _ = await new.waitUntilReady(seconds: 12) }
+            answer = await self.checker?.isRequest(words)
+        }
+        guard let p = answer else { stage?.detail("the local model did not answer"); return false }
         confidence = p
         stage?.detail(String(format: "for me? %+.1f", p))
         // Kept low on purpose: Claude sorts out the doubtful ones. In the middle of something, "Thursday, not Friday" has to get through.
@@ -245,6 +278,7 @@ public final class Conductor: AgentUI {
         if question != nil { answerQuestion(nil) }
     }
     public func resume() { pausedByUser = false; agent.hold(false); mood = isWorking ? .working : .idle }
+    private func extend() { if let c = confirmation { expire(c.id) }; if let q = question { expire(q.id) } }
     public func clearMarks() { if !marks.isEmpty { marks = []; stage?.marks([]) } }
 
     public func answer(_ r: Reply) {
@@ -277,13 +311,25 @@ public final class Conductor: AgentUI {
         if agent.isStopped { return .no }
         nextID += 1
         let id = nextID
-        // Nobody answering means no.
-        Task { [weak self] in try? await Task.sleep(for: .seconds(90)); if self?.confirmation?.id == id { self?.answer(.no) } }
-        return await withCheckedContinuation { confirmation = (id, Date(), $0); mood = .confirming(action) }
+        expire(id)
+        return await withCheckedContinuation { confirmation = (id, action, Date(), $0); mood = .confirming(action) }
+    }
+    /// Nobody answering means no. Saying "hold on" starts the wait again.
+    private func expire(_ id: Int) {
+        patience?.cancel()
+        patience = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            guard !Task.isCancelled, let self else { return }
+            if confirmation?.id == id { answer(.no) }
+            if question?.id == id { answerQuestion(nil) }
+        }
     }
     public func ask(_ q: String) async -> String? {
         if agent.isStopped { return nil }
-        return await withCheckedContinuation { question = (Date(), $0); mood = .asking(q) }
+        nextID += 1
+        let id = nextID
+        expire(id)
+        return await withCheckedContinuation { question = (id, q, Date(), $0); mood = .asking(q) }
     }
     public func aim(_ rect: CGRect?, _ label: String) async { await stage?.aim(rect, label) }
     nonisolated public func mark(_ m: Mark?) {
@@ -314,10 +360,10 @@ public final class Conductor: AgentUI {
     nonisolated static func control(_ plain: String) -> Control {
         switch plain {
         case "stop", "stop it", "stop that", "stop everything", "stop stop", "stop stop stop", "cancel everything", "cancel all", "abort", "stop working", "clear the list", "forget everything": .stop
-        case "skip", "skip it", "skip this", "skip that", "skip this one", "never mind", "nevermind", "cancel", "cancel that", "cancel it", "cancel this", "forget it", "forget that", "forget about it", "next task": .skip
+        case "skip", "skip it", "skip this", "skip that", "skip this one", "never mind", "nevermind", "never mind that", "never mind skip it", "cancel", "cancel that", "cancel it", "cancel this", "forget it", "forget that", "forget about it", "next task": .skip
         case "pause", "wait", "wait wait", "hold on", "wait a second", "wait a minute", "one second", "one moment", "hang on": .pause
         case "continue", "go on", "resume", "carry on", "keep going", "go ahead", "yes", "unpause": .resume
-        case "stop listening", "go to sleep", "turn off", "mute", "goodbye", "good night", "that's all", "that's it thanks": .sleep
+        case "stop listening", "stop listening to me", "go to sleep", "turn yourself off": .sleep
         case "clear", "clear that", "clear the screen", "clear the marks", "remove that", "got it", "done": .clear
         default: .none
         }
@@ -374,7 +420,7 @@ public final class Conductor: AgentUI {
         }
         parts.append(String(s[from...]))
         // "Open email. Write to Sam": the first part is instant on its own, so let it be.
-        if let first = parts.first, let stop = first.firstIndex(where: { ".!?".contains($0) }), Shortcuts.match(String(first[..<stop])) != nil {
+        if let first = parts.first, let stop = first.indices.first(where: { ".!?".contains(first[$0]) && first[first.index(after: $0)...].first?.isWhitespace == true }), Shortcuts.match(String(first[..<stop])) != nil {
             let rest = String(first[first.index(after: stop)...])
             parts.replaceSubrange(0...0, with: [String(first[..<stop]), rest])
         }

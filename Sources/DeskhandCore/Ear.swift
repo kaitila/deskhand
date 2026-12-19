@@ -15,6 +15,8 @@ public final class Ear: @unchecked Sendable {
     public var onUtterance: @Sendable (Utterance) -> Void = { _ in }
     /// Loudness from 0 to 1, about twenty times a second.
     public var onLevel: @Sendable (Float) -> Void = { _ in }
+    /// The microphone was lost and did not come back.
+    public var onTrouble: @Sendable (String) -> Void = { _ in }
     /// True when the words so far are complete on their own ("scroll down", "stop"), so a shorter pause will do.
     public var isComplete: @Sendable (String) -> Bool = { _ in false }
     /// Asked once it goes quiet, about the words so far: is the thought finished?
@@ -34,6 +36,7 @@ public final class Ear: @unchecked Sendable {
     private var pushed = 0.0                 // Seconds of audio handed over so far.
     private var asked = -1.0, askedAt = Date.distantPast   // The last moment we asked to have finished.
     private var judged = "", finished = false
+    private var reported = -1.0              // Where in the audio the last utterance sent early ended.
     private var floorLevel: Float = -50
     private var vocabulary: [String] = []
 
@@ -75,7 +78,16 @@ public final class Ear: @unchecked Sendable {
         try tapMicrophone()
         // Plugging in headphones changes the microphone and stops the engine.
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { guard let self, self.observer != nil else { return }; self.engine.inputNode.removeTap(onBus: 0); try? self.tapMicrophone() }
+            self?.reconnect(tries: 12)
+        }
+    }
+
+    /// A new microphone can take a few seconds to be ready.
+    private func reconnect(tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.observer != nil, !self.engine.isRunning else { return }
+            self.engine.inputNode.removeTap(onBus: 0)
+            do { try self.tapMicrophone() } catch { tries > 1 ? self.reconnect(tries: tries - 1) : self.onTrouble("\(error)") }
         }
     }
 
@@ -93,7 +105,8 @@ public final class Ear: @unchecked Sendable {
             let ahead = n - Date().timeIntervalSince(start)
             if ahead > 0 { try await Task.sleep(for: .seconds(ahead)) }
         }
-        for _ in 0..<30 { // Silence, so the last utterance ends.
+        for i in 0..<100 { // Silence, until the last utterance has ended.
+            if i > 30, queue.sync(execute: { Self.trim(settled + unsettled).isEmpty }) { break }
             let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: step)!
             b.frameLength = step
             push(b, converter)
@@ -108,12 +121,12 @@ public final class Ear: @unchecked Sendable {
         try await analyzer.prepareToAnalyze(in: format)
         let (stream, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
         try await analyzer.start(inputSequence: stream)
-        queue.sync { self.analyzer = analyzer; self.feed = feed; self.format = format; pushed = 0; asked = -1; spoke = false; applyVocabulary() }
+        queue.sync { self.analyzer = analyzer; self.feed = feed; self.format = format; pushed = 0; asked = -1; reported = -1; spoke = false; applyVocabulary() }
         reader = Task { [weak self] in
             do {
                 for try await r in transcriber.results {
-                    let text = String(r.text.characters), final = r.isFinal
-                    self?.queue.async { self?.received(text, final) }
+                    let text = String(r.text.characters), final = r.isFinal, end = r.range.end.seconds
+                    self?.queue.async { self?.received(text, final, end) }
                 }
             } catch {}
         }
@@ -172,7 +185,9 @@ public final class Ear: @unchecked Sendable {
 
     // MARK: Words out
 
-    private func received(_ text: String, _ final: Bool) {
+    private func received(_ text: String, _ final: Bool, _ end: Double) {
+        // Late wording for something already reported; taking it again would do it twice.
+        if end <= reported { return }
         let before = settled + unsettled
         if final { settled += text; unsettled = "" } else { unsettled = text }
         let now = settled + unsettled
@@ -207,6 +222,7 @@ public final class Ear: @unchecked Sendable {
         }
         guard quiet > wait || still > wait + 1.4 else { return }
         let start = began ?? now
+        if !unsettled.isEmpty { reported = pushed }
         settled = ""; unsettled = ""; began = nil; judged = ""
         onUtterance(Utterance(text, began: start))
     }

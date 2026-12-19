@@ -21,7 +21,7 @@ enum Tools {
 final class LineProcess {
     let process = Process()
     private let input = Pipe(), output = Pipe(), errors = Pipe()
-    private let lock = NSLock()
+    private let lock = NSLock(), writing = NSLock()
     private var buffer = Data(), errorText = ""
     var onLine: ((String) -> Void)?
     var onExit: ((String) -> Void)?
@@ -63,7 +63,7 @@ final class LineProcess {
     func send(_ object: [String: Any]) throws {
         var d = try JSONSerialization.data(withJSONObject: object)
         d.append(10)
-        try input.fileHandleForWriting.write(contentsOf: d)
+        try writing.withLock { try input.fileHandleForWriting.write(contentsOf: d) }
     }
 
     func stop() {

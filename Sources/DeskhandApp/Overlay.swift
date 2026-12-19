@@ -32,7 +32,9 @@ final class Overlay: NSObject {
     let hud = HUD()
     /// Where the user points, in Cocoa screen coordinates. Replaceable for tests.
     var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    /// On, even if there is no display to draw on just now.
     private(set) var isOn = false
+    private var showing = false
 
     private var sheets: [Sheet] = []
     private var link: CADisplayLink?
@@ -60,6 +62,8 @@ final class Overlay: NSObject {
         guard !isOn else { return }
         isOn = true
         if realScreens { sheets = NSScreen.screens.map { Sheet($0.frame, onScreen: true) } }
+        guard !sheets.isEmpty else { return } // No display just now. We come back with the next one.
+        showing = true
         host = NSHostingView(rootView: HUDView(hud: hud))
         host.frame = CGRect(x: 0, y: 0, width: HUDView.size.width, height: HUDView.size.height)
         lastPoint = pointer(); hudAt = nil; blob.appear()
@@ -72,8 +76,9 @@ final class Overlay: NSObject {
     }
 
     func off() {
-        guard isOn else { return }
         isOn = false
+        guard showing else { return }
+        showing = false
         link?.invalidate(); link = nil
         flight?.done?.resume(); flight = nil; cursorAt = nil
         Pointer.show()
@@ -92,7 +97,7 @@ final class Overlay: NSObject {
 
     /// Flies to a control and returns on arrival. Leaves from the blob the first time.
     func aim(_ rect: CGRect?, _ label: String) async {
-        guard isOn else { return }
+        guard showing else { return }
         flight?.done?.resume(); flight = nil; goingHome = false
         cursor.say(label)
         let from = cursorAt ?? pointer()
@@ -146,7 +151,7 @@ final class Overlay: NSObject {
     }
 
     func step(_ dt: Double) {
-        guard isOn, !sheets.isEmpty else { return }
+        guard showing, !sheets.isEmpty else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
         let p = pointer(), now = CACurrentMediaTime()
         if dt > 0 {

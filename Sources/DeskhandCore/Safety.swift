@@ -74,6 +74,8 @@ public enum Safety {
         case .type(_, let t):
             // Not for our own writing, nor when what is there stays.
             if let e = element, e.valueLength > 200, case let old = Hands.even(AX.string(e.ref, kAXValueAttribute) ?? ""), !written.contains(old), old.isEmpty || !Hands.even(t).contains(old) { reason = "replace \(e.valueLength) characters in \(e.label) with \(t.count) new ones" }
+        case .edit(_, let old, let new):
+            if let e = element, old.count > 200, !Hands.even(new).contains(Hands.even(old)), !written.contains(Hands.even(AX.string(e.ref, kAXValueAttribute) ?? "")) { reason = "replace \(old.count) characters in \(e.label) with \(new.count) new ones" }
         case .press(let s):
             guard let k = KeyCombo(s) else { break }
             let inText = focused?.isText ?? false

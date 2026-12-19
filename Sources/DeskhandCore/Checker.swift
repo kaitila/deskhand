@@ -8,6 +8,9 @@ public final class Checker {
     private var next = 1
     private var readyFlag = false, dead = false
     public var isReady: Bool { lock.withLock { readyFlag && !dead } }
+    /// False if it never got going, for example because the model was not downloaded.
+    public var everReady: Bool { lock.withLock { readyFlag } }
+    public var isDead: Bool { lock.withLock { dead } }
 
     static var script: String? {
         let inApp = Bundle.main.resourceURL?.appendingPathComponent("checker.py").path
@@ -77,6 +80,13 @@ public final class Checker {
               let b = await yes("Could this be done on a computer by clicking and typing?", about: said) else { return nil }
         func odds(_ p: Double) -> Double { log(max(p, 1e-4) / max(1 - p, 1e-4)) }
         return (odds(a) + odds(b)) / 2
+    }
+
+    /// Whether these words could be the answer to a question we asked.
+    public func isAnswer(_ words: String, to question: String) async -> Bool {
+        let p = await yes("Is the last line an answer to the question?", about: "An assistant asks: \"\(question)\"\nReply: \"\(words)\"")
+        if p ?? 1 > 0.15 { return true }
+        return await isRequest(words) ?? 1 > -0.3
     }
 
     /// Whether the speaker seems to have said all of it, so there is no need to wait for more.

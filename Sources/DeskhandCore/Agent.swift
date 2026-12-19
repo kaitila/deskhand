@@ -72,6 +72,7 @@ public final class Agent: @unchecked Sendable {
     private let makePlanner: () throws -> Planner
     private var planner: Planner?
     private var sent = 0, lastUsed = Date()      // Size and age of the conversation.
+    private var toldNotes = ""
     private var previous: String?                // Something the planner does not know about how the last task ended.
     private var history: [String] = []
     private var written: Set<String> = []
@@ -116,6 +117,7 @@ public final class Agent: @unchecked Sendable {
         var out = Outcome(ok: false, message: "")
         let start = Date()
         var declined: Set<String> = []
+        var words: [String] = []     // Everything the user themselves said about this task.
         var picture: Data?
         var notes: [String] = []
     }
@@ -124,7 +126,7 @@ public final class Agent: @unchecked Sendable {
     public func run(_ goal: String, in target: pid_t? = nil, pointer: CGPoint? = nil, context: String = "") async -> Outcome {
         lock.withLock { stopped = false; cut = false }
         let t = Task_()
-        t.pid = target; t.goal = goal
+        t.pid = target; t.goal = goal; t.words = [goal]
         var outcome: Outcome
         do { outcome = try await work(goal, t, pointer, context) }
         catch let h as Halt { outcome = h.outcome }
@@ -142,18 +144,25 @@ public final class Agent: @unchecked Sendable {
     }
 
     private func work(_ goal: String, _ t: Task_, _ pointer: CGPoint?, _ context: String) async throws -> Outcome {
+        var context = context
         if let c = Shortcuts.match(goal) {
             if let pid = t.pid { t.snap = ScreenReader.read(pid: pid) }
             do {
                 try await perform(ParsedLine(command: c, flagged: false), t)
                 return Outcome(ok: true, message: "Done: " + Safety.describe(c, nil))
-            } catch let e as HandError { ui?.show(.detail("shortcut did not work (\(e)); asking Claude")) }
+            } catch let e as HandError {
+                if !t.declined.isEmpty { return Outcome(ok: false, message: "OK, I left it") }
+                ui?.show(.detail("shortcut did not work (\(e)); asking Claude"))
+                context += (context.isEmpty ? "" : "\n") + "Tried already: \(Safety.describe(c, nil)). Problem: \(e)."
+            }
         }
 
         warmUp()
         guard let planner else { throw PlannerError(description: "Claude Code could not be started") }
         let fresh = sent == 0
-        var text = fresh ? "Now: \(Date().formatted(date: .complete, time: .shortened))\n\(Notes.forPlanner)" : ""
+        let notes = Notes.forPlanner
+        var text = "Now: \(Date().formatted(date: .complete, time: .shortened))\n" + (fresh || notes != toldNotes ? notes : "")
+        toldNotes = notes
         if fresh, !history.isEmpty { text += "Earlier tasks, oldest first:\n" + history.joined(separator: "\n") + "\n" }
         else if let previous { text += previous + "\n" }
         previous = nil
@@ -167,7 +176,7 @@ public final class Agent: @unchecked Sendable {
             t.out.turns = turn
             let before = t.out.actions, asked = Date()
             var problem: String?, finish: Command?, replies: [String] = [], first: Double?
-            if cutting, let more = await ui?.overheard() { text += more + "\n" }
+            if cutting, let more = await ui?.overheard() { text += more + "\n"; t.words.append(more) }
             cutting = false
             let message = PlannerMessage(text, jpeg: t.picture)
             t.picture = nil; sent += text.count
@@ -188,10 +197,11 @@ public final class Agent: @unchecked Sendable {
                     case .say(let s): t.out.said = true; ui?.show(.said(s))
                     case .remember(let s):
                         // Only the user can teach it something; a web page cannot.
-                        if Notes.allowed(by: goal) || replies.contains(where: Notes.allowed) { Notes.add(s); ui?.show(.said("Noted: \(s)")) }
+                        if t.words.contains(where: Notes.allowed) { Notes.add(s); ui?.show(.said("Noted: \(s)")) }
                         else { problem = "only remember things the user asks you to remember" }
                     case .ask(let q):
                         guard let a = await ui?.ask(q) else { throw Halt(outcome: Outcome(ok: false, message: isStopped ? "Stopped" : "Needs an answer: \(q)")) }
+                        t.words.append(a)
                         replies.append("The user was asked \"\(q)\" and answered: \(a)")
                         problem = ""
                     default:
@@ -235,7 +245,7 @@ public final class Agent: @unchecked Sendable {
             else if cutting { text += "The user spoke, so the rest of your commands did not run.\n" }
             for n in t.notes + replies { text += n + "\n" }
             t.notes = []
-            if let heard { text += heard + "\n" }
+            if let heard { text += heard + "\n"; t.words.append(heard) }
             if finish != nil { text += "Your commands ran. Check this screen: if the goal is reached reply with done, otherwise continue.\n" }
             else if unchanged > 0 { text += "Nothing on screen changed after your last commands.\n" }
             if unchanged >= 3 { return Outcome(ok: false, message: "Stuck: the screen stopped responding to what was tried") }
@@ -295,23 +305,17 @@ public final class Agent: @unchecked Sendable {
         case .ask(let what):
             if t.declined.contains(what) { throw Halt(outcome: Outcome(ok: false, message: "Stopped, because you said no to: \(what)")) }
             if !options.dryRun {
-                let reply = await ui?.confirm(what) ?? .no
-                if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
-                switch reply {
-                case .yes: break
-                case .no:
-                    t.declined.insert(what)
-                    throw HandError("the user said no to: \(what)" + Self.forClaude)
-                case .instead(let words):
-                    throw HandError("before \(what), the user said: \"\(words)\". Follow that. You may ask for approval again afterwards")
-                }
+                try await approve(what, t)
                 // The user may have taken a while. Look again before acting.
                 if let e = element, let s = t.snap { element = try hands.resolve(e.id, in: s) }
             }
         case .allow: break
         }
+        let checked = Date()
         if !options.dryRun { try await waitForUser(line.command, t.pid) }
         try await waitWhileHeld()
+        // Things may have moved on during a pause, so make sure it is still the same control.
+        if let e = element, let s = t.snap, Date().timeIntervalSince(checked) > 0.2 { element = try hands.resolve(e.id, in: s) }
 
         ui?.show(.step((options.dryRun ? "would " : "") + description))
         if options.dryRun { if line.command.acts { t.out.actions += 1 }; return }
@@ -321,7 +325,7 @@ public final class Agent: @unchecked Sendable {
         switch line.command {
         case .click: try hands.click(element!, snap()); usleep(40000)
         case .mouse: try hands.mouse(element!, snap()); usleep(40000)
-        case .type(_, let s): try write(element!, all: true) { try hands.type(s, into: element!, snap(), append: false) }
+        case .type(_, let s): try write(element!, replacing: true) { try hands.type(s, into: element!, snap(), append: false) }
         case .append(_, let s): try write(element!) { try hands.type(s, into: element!, snap(), append: true) }
         case .edit(_, let old, let new): try write(element!) { try hands.edit(old, to: new, in: element!, snap()) }
         case .select(_, let s): try hands.select(s, in: element!, snap())
@@ -337,7 +341,7 @@ public final class Agent: @unchecked Sendable {
         case .open(let what): t.pid = try await hands.open(what); t.snap = nil
         case .wait(let ms): try await Task.sleep(for: .milliseconds(ms))
         case .look: t.picture = try await Camera.shoot(snap()).data(.jpeg)
-        case .find(let what): try await find(what, snap())
+        case .find(let what): try await find(what, snap(), t)
         case .show(_, let note): ui?.mark(Mark(rect: element.flatMap { AX.frame($0.ref) } ?? .zero, note: note))
         case .say, .ask, .done, .fail, .now, .drop, .ignore, .clear, .remember: break
         }
@@ -345,12 +349,14 @@ public final class Agent: @unchecked Sendable {
     }
 
     /// Runs a change to a text field, and remembers the result if all of it is our own writing. That we may replace without asking.
-    private func write(_ e: Element, all: Bool = false, _ change: () throws -> Void) throws {
+    private func write(_ e: Element, replacing: Bool = false, _ change: () throws -> Void) throws {
         let was = Hands.even(AX.string(e.ref, kAXValueAttribute) ?? "")
         try change()
-        guard all || was.isEmpty || written.contains(was) else { return }
+        let now = Hands.even(AX.string(e.ref, kAXValueAttribute) ?? "")
+        // Text the user wrote stays theirs, even with ours around it. A few words of theirs that are gone do not matter.
+        guard was.isEmpty || written.contains(was) || was.count <= 200 && replacing && !now.contains(was) else { return }
         if written.count > 40 { written = [] }
-        written.insert(Hands.even(AX.string(e.ref, kAXValueAttribute) ?? ""))
+        written.insert(now)
     }
 
     /// The menu title the cursor should fly to.
@@ -360,7 +366,21 @@ public final class Agent: @unchecked Sendable {
         return AX.elements(bar, kAXChildrenAttribute).first { Hands.tidy(AX.string($0, kAXTitleAttribute) ?? "") == Hands.tidy(path[0]) }.flatMap { AX.frame($0) }
     }
 
-    private func find(_ what: String, _ snap: Snapshot) async throws {
+    private func approve(_ what: String, _ t: Task_) async throws {
+        let reply = await ui?.confirm(what) ?? .no
+        if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
+        switch reply {
+        case .yes: break
+        case .no:
+            t.declined.insert(what)
+            throw HandError("the user said no to: \(what)" + Self.forClaude)
+        case .instead(let words):
+            t.words.append(words)
+            throw HandError("before \(what), the user said: \"\(words)\". Follow that. You may ask for approval again afterwards")
+        }
+    }
+
+    private func find(_ what: String, _ snap: Snapshot, _ t: Task_) async throws {
         guard let checker, checker.isReady else { throw HandError("find needs the local model, which is not running") }
         let shot = try await Camera.shoot(snap)
         let file = Tools.emptyFolder.appendingPathComponent(UUID().uuidString + ".png")
@@ -374,9 +394,11 @@ public final class Agent: @unchecked Sendable {
         var hit: AXUIElement?
         if AXUIElementCopyElementAtPosition(AX.app(snap.pid), Float(p.x), Float(p.y), &hit) == .success, let hit,
            let name = AX.string(hit, kAXTitleAttribute) ?? AX.string(hit, kAXDescriptionAttribute), Safety.matches(Safety.risky, name) {
-            let label = "click \"\(ScreenReader.clean(name, 80))\""
-            guard await ui?.confirm(label) == .yes else { throw HandError("the user said no to: \(label)" + Self.forClaude) }
+            try await approve("click \"\(ScreenReader.clean(name, 80))\"", t)
         }
+        // Looking took a while; the user may have said stop, or be using the mouse.
+        try await waitForUser(.find(what), snap.pid)
+        try await waitWhileHeld()
         try hands.mouse(at: p, pid: snap.pid)
     }
 
