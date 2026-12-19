@@ -21,7 +21,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Deskhand listens only while its bar is open. Speech is turned into text on this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>Deskhand listens while its blob is on. Speech is turned into text on this Mac.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Deskhand turns what you say into text on this Mac.</string>
 </dict></plist>
 P

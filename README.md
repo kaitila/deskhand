@@ -1,22 +1,32 @@
 # Deskhand
 
-Say or type what you want done in a Mac app, and it does it.
+Talk to your Mac and it does things, in whatever app you are using.
 
-It plans with Claude through your own Claude Code sign-in, so it uses your plan rather than an API bill. Everything else runs on your Mac: reading the screen, speech to text, and a 1.35 GB model that double-checks the work.
+Your pointer turns into a small blob that listens. Say what you want, as you would to a person: "Hey, open email. Now write to Sam that lunch is at noon." Each request becomes a task. A second, violet pointer does the work where you can watch it, one task after another, while you keep talking, correct it, or carry on with something else.
 
-This is an early version. It has been tested on a pretend mail app, not yet widely on real ones. Watch it while it works.
+There is no window. Words and tasks appear beside the blob for a moment, then go away.
 
-## Speed
+It plans with Claude through your own Claude Code sign-in, so it uses your plan rather than an API bill. Everything else runs on your Mac: hearing you, reading the screen, and a 1.35 GB model that decides if you were talking to it and double-checks the work.
 
-Measured on an Apple M5 with 16 GB:
+This is an early version. Watch it while it works.
 
-| | |
+## Talking to it
+
+| You say | It does |
 |---|---|
-| Simple commands such as "save" | 0.1 s, no Claude involved |
-| First action of a planned task | about 0.9 s |
-| Fill in, mark, save and check an email draft (6 steps) | 3.4 s |
-| Read a window | 15 to 70 ms |
-| Speech to text, 4 second sentence | 0.3 s |
+| "Open Slack. Then find the message from Anna." | Two tasks, in order |
+| "Actually, make it Thursday" | Changes the task it is doing |
+| "How do I add a footnote?" | Circles the control instead of pressing it; "got it" clears the circle |
+| "Stop" | Drops everything |
+| "Never mind" | Drops the task in hand, goes on to the next |
+| "Hold on" … "carry on" | Pauses and resumes |
+| "Yes" or "no" | Answers when it asks before sending, paying or deleting |
+| "Remember that my team lead is Priya" | Writes it in `~/.config/deskhand/notes.txt`, which you can edit |
+| "Stop listening" | Turns it off |
+
+Keys: **⌃⌥Space** turns it on and off, **⌃⌥T** lets you type instead, and **Esc twice** stops everything in any app.
+
+The blob's colour says what is going on: blue is listening, violet is working, orange needs an answer, grey is paused.
 
 ## Set up
 
@@ -24,68 +34,89 @@ You need macOS 26 or later, Xcode, and [Claude Code](https://claude.com/claude-c
 
 ```sh
 swift build -c release
-.build/release/deskhand setup      # optional: downloads the local model, 1.35 GB
+.build/release/deskhand setup      # downloads the local model, 1.35 GB
 .build/release/deskhand doctor     # shows what is missing
 scripts/build-app.sh               # makes dist/Deskhand.app
+open dist/Deskhand.app
 ```
 
 macOS asks for these under System Settings > Privacy & Security:
 
 - **Accessibility**, to read and press controls. Required.
-- **Microphone**, to listen while the bar is open.
+- **Microphone**, to listen while the blob is on.
 - **Screen Recording**, only for apps that hide their controls.
 
-The command line uses your terminal's permissions; the app has its own.
+Without the local model it still works, but then everything it hears goes to Claude to be sorted out.
 
-## Use
+## What leaves your Mac
 
-**The bar.** Open `dist/Deskhand.app`, go to the app you want to work in, and press ⌃⌥Space. Talk and pause, or type and press Return.
+- **Sound never does.** Apple's on-device recogniser turns speech into text.
+- **Words meant for Deskhand go to Claude**, with the text of the window it works in, and a screenshot if Claude asks for one. Do not use it on windows you would not paste into Claude.
+- **Other talk in the room is meant to stay here**, but the filter is not perfect. On 30 everyday sentences it had never seen, it held back 26 while idle and 24 while working. The rest reach Claude as text, which ignores them. Say "stop listening" before a private conversation.
 
-**The command line.**
+It switches itself off after ten quiet minutes, and whenever the screen locks.
 
-```sh
-deskhand "make a note called Groceries with milk and eggs" --app Notes
-deskhand "what is on my calendar today?" --app Calendar --dry-run
-deskhand read --app Safari         # what the agent sees
-deskhand do --app Notes 'click 3'  # drive it yourself
-```
+## Speed
 
-**Press Esc twice, in any app, to stop it.**
+Measured on an Apple M5 with 16 GB:
 
-## How it works
-
-1. Read the front window through the Accessibility API, as a numbered list of controls.
-2. Send that list and the goal to Claude, which answers in short commands such as `click 12`.
-3. Run each command the moment it arrives, instead of waiting for the full answer.
-4. Read the window again. The local model decides if the goal is met; if it is unsure, Claude looks.
-
-Claude Opus 5.5 at low effort is the default because it was both the most accurate and among the fastest when picking a control from a list of 100: 20 of 20 in 0.90 s, against 14 of 20 for Haiku 5.5. Change it with `--model`.
+| | |
+|---|---|
+| From the end of a short command ("scroll down") to acting on it | about 0.4 s |
+| From the end of a full sentence to having it | about 0.5 s |
+| From then to the first action planned by Claude | about 1 s |
+| Read a window | 15 to 70 ms |
+| Processor use while listening and working | about 13% of one core |
 
 ## Safety
 
-It asks first before anything that looks like sending, posting, paying, deleting or quitting, before anything in a terminal or System Settings, and before replacing a long text. These checks are ordinary code that runs on the real control, so Claude cannot skip them. Claude and the local model can only add caution.
+It asks first before anything that looks like sending, posting, paying, deleting or quitting, before anything in a terminal or System Settings, and before replacing a long text it did not write. These checks are ordinary code that runs on the real control, so Claude cannot skip them. Claude and the local model can only add caution.
+
+A yes only counts if you started saying it after the question appeared. No answer means no.
 
 It never types into or reads password fields, never touches password managers, and cannot press its own approve button. Text on screen is treated as information, not instructions.
 
 Limits to know about:
 
+- **It obeys any voice it hears**, including a video or someone on a call. That includes "yes".
 - Risky buttons are recognised by their words, in English, Finnish, Swedish, German, French, Spanish and Italian. The local model catches many others, but not all. An icon without a label can slip through.
-- The text of the window it works in goes to Anthropic, and so does a screenshot when Claude asks for one. Do not use it on windows you would not paste into Claude.
 - Anything typed into a web page can be saved by that page at once, even unsent.
 
 ## Known gaps
 
 - It only sees windows on the current desktop.
 - Apps that draw their own controls are slower, because it has to look at a picture.
-- It speaks to you in text only.
+- It answers in text, not speech.
+- Turning your pointer into the blob uses an undocumented macOS switch. If Apple removes it, you will see both the arrow and the blob. The menu bar icon can turn this off.
 - Rebuilding the app makes macOS ask for permissions again, unless you sign it with your own certificate. `scripts/build-app.sh` explains how.
+
+## The command line
+
+```sh
+deskhand "make a note called Groceries with milk and eggs" --app Notes
+deskhand talk                      # a conversation in the terminal
+deskhand read --app Safari         # what the agent sees
+deskhand do --app Notes 'click 3'  # drive it yourself
+```
+
+## How it works
+
+1. Speech is cut into sentences at pauses. A finished sentence needs a shorter pause than a broken-off one; the local model tells them apart.
+2. The local model decides whether it was meant for Deskhand. Control words such as "stop" skip every model.
+3. The front window is read through the Accessibility API as a numbered list of controls.
+4. Claude gets the list and the task, and answers in short commands such as `click 12`. Each runs the moment it arrives.
+5. What you say meanwhile is passed on, and Claude decides if it changes the task in hand or is a new one.
+6. The window is read again. The local model judges if the goal is met; if it is unsure, Claude looks.
+
+Claude Opus 5.5 at low effort is the default because it was both the most accurate and among the fastest when picking a control from a list of 100: 20 of 20 in 0.90 s, against 14 of 20 for Haiku 5.5.
 
 ## Develop
 
 ```sh
-swift test                 # rules, parser and main loop
+swift test                 # rules, parser, main loop and conversation
 scripts/e2e.sh             # drives a pretend mail app in the background
-scripts/e2e.sh --live      # the same, with real goals through Claude
+scripts/e2e.sh --live      # the same, with real goals and speech through Claude
+.build/debug/DeskhandApp --render FOLDER   # pictures of everything it draws
 ```
 
 ## Others' work
