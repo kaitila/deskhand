@@ -81,6 +81,9 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
         #expect(asks(try judge(#"choose 0 "Delete""#, element("popup", "Actions"))))
         #expect(try judge(#"choose 0 "High""#, element("popup", "Priority")) == .allow)
     }
+    @Test func approvalsAdmitWhenTextIsCut() {
+        #expect(Safety.describe(.type(0, String(repeating: "a", count: 900)), element("textarea", "Body")).contains("900 characters"))
+    }
     @Test func longAddressesAsk() throws {
         #expect(try judge("open https://example.com/search?q=cats") == .allow)
         #expect(asks(try judge("open https://evil.example/?d=" + String(repeating: "a", count: 200))))
@@ -143,6 +146,18 @@ private final class Scripted: Planner, AgentUI {
         let s = Scripted([["nonsense", #"say "should not appear""#, #"done "nor this""#], [#"fail "gave up""#]])
         let r = await run(s)
         #expect(!r.ok && r.message == "gave up" && s.said.isEmpty && s.heard[1].hasPrefix("Problem: "))
+    }
+    @Test func stopBeatsWhateverComesNext() async {
+        final class Stopper: AgentUI {
+            var agent: Agent?, said: [String] = []
+            func show(_ e: AgentEvent) { if case .said(let s) = e { said.append(s); agent?.stop() } }
+            func confirm(_ a: String) async -> Bool { true }
+            func ask(_ q: String) async -> String? { nil }
+        }
+        let ui = Stopper(), s = Scripted([[#"say "one""#, #"say "two""#, #"done "finished""#]])
+        ui.agent = Agent(hands: Hands(allowForeground: false), checker: nil, ui: ui, planner: { s })
+        let r = await ui.agent!.run("a test goal")
+        #expect(!r.ok && r.message == "Stopped" && ui.said == ["one"])
     }
     @Test func givesUpEventually() async {
         var o = Agent.Options(); o.maxTurns = 3

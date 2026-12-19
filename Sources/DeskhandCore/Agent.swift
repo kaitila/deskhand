@@ -92,7 +92,7 @@ public final class Agent {
             if let pid = t.pid { t.snap = ScreenReader.read(pid: pid) }
             do {
                 try await perform(ParsedLine(command: c, flagged: false), t)
-                return Outcome(ok: true, message: Safety.describe(c, nil).capitalizedFirst)
+                return Outcome(ok: true, message: "Done: " + Safety.describe(c, nil))
             } catch let e as HandError { ui?.show(.detail("shortcut did not work (\(e)); asking Claude")) }
         }
 
@@ -140,7 +140,7 @@ public final class Agent {
             }
             if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
             ui?.show(.detail(String(format: "turn %d: first command after %.2f s, finished after %.2f s", turn, first ?? 0, Date().timeIntervalSince(asked))))
-            if let p = problem, !p.isEmpty { ui?.show(.problem(p)) }
+            if let p = problem, !p.isEmpty { ui?.show(.problem(p.replacingOccurrences(of: Self.forClaude, with: "").replacingOccurrences(of: "the user said no to:", with: "you said no to:"))) }
             if case .fail(let why) = finish { return Outcome(ok: false, message: why) }
 
             let acted = t.out.actions > before
@@ -170,6 +170,8 @@ public final class Agent {
         }
         return Outcome(ok: false, message: "Gave up after \(options.maxTurns) rounds")
     }
+
+    private static let forClaude = ". Do not try it another way; finish without it or stop"
 
     // MARK: One command
 
@@ -201,7 +203,7 @@ public final class Agent {
                 if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
                 guard yes else {
                     t.declined.insert(what)
-                    throw HandError("the user said no to: \(what). Do not try it another way; finish without it or stop")
+                    throw HandError("the user said no to: \(what)" + Self.forClaude)
                 }
                 // The user may have taken a while. Look again before acting.
                 if let e = element, let s = t.snap { element = try hands.resolve(e.id, in: s) }
@@ -311,8 +313,4 @@ public final class Agent {
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName).joined(separator: ", ")
         return "No window is selected. Start with open. Running apps: \(apps)"
     }
-}
-
-extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

@@ -140,6 +140,23 @@ final class Bar: ObservableObject, @preconcurrency AgentUI {
         c.resume(returning: yes)
     }
 
+    #if DEBUG
+    /// Runs a goal through the bar without showing it, and answers no to every approval.
+    func rehearse(_ goal: String, in app: NSRunningApplication) async {
+        target = app.processIdentifier
+        load(); text = goal; submit()
+        var last = Phase.ready
+        repeat {
+            if phase != last { last = phase; print("phase:", phase) }
+            if case .confirming = phase { resolve(false) }
+            if case .asking = phase { stop() }
+            try? await Task.sleep(for: .milliseconds(10))
+        } while phase != .ready
+        print("steps:", steps, "\nanswer:", answer, "\nfailed:", failed, "ready for the next one:", agent != nil)
+        checker?.stop()
+    }
+    #endif
+
     // MARK: AgentUI. Called from the agent's own thread.
 
     nonisolated func show(_ event: AgentEvent) {
@@ -235,6 +252,12 @@ struct BarView: View {
 /// Takes typing without taking the front spot away from the app being worked on.
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// Grows downwards, so the text field stays where it is.
+    override func setFrame(_ r: NSRect, display: Bool) {
+        var r = r
+        if r.height != frame.height { r.origin.y = frame.maxY - r.height }
+        super.setFrame(r, display: display)
+    }
 }
 
 @MainActor
@@ -246,10 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         _ = KeyCombo("cmd+a") // Reads the keyboard layout on the main thread.
-        let host = NSHostingView(rootView: BarView(bar: bar, close: { [weak self] in self?.panel.orderOut(nil) }))
+        let host = NSHostingController(rootView: BarView(bar: bar, close: { [weak self] in self?.panel.orderOut(nil) }))
         host.sizingOptions = .preferredContentSize
         panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 60), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-        panel.contentView = host
+        panel.contentViewController = host
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -263,6 +286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.menu = menu
 
         #if DEBUG
+        let args = CommandLine.arguments
+        if args.count == 4, args[1] == "--try", let app = Hands.running(named: args[2]) { Task { await bar.rehearse(args[3], in: app); exit(0) }; return }
         if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 1 < CommandLine.arguments.count { render(to: CommandLine.arguments[i + 1]); return }
         #endif
 
@@ -297,7 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for (name, set) in states {
                 set(); try? await Task.sleep(for: .milliseconds(200))
                 let v = panel.contentView!
-                v.setFrameSize(v.fittingSize); v.layoutSubtreeIfNeeded()
+                v.layoutSubtreeIfNeeded()
+                print(name, "window", panel.frame)
                 if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                     v.cacheDisplay(in: v.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/\(name).png"))

@@ -43,10 +43,14 @@ public final class Hands {
         guard e.enabled else { throw HandError("\(e.label) is disabled") }
         if e.isText { try focus(e, snap); return }
         let actions = AX.actions(e.ref)
+        let owner = e.kind == "menuitem" ? AX.element(e.ref, kAXParentAttribute).flatMap { AX.element($0, kAXParentAttribute) } : nil
         for action in [kAXPressAction, "AXPick", "AXOpen"] where actions.contains(action) {
             let r = AX.perform(e.ref, action)
             // Controls that open a menu or a modal dialog do not answer until it closes.
-            if r == .success || r == .cannotComplete { return }
+            if r == .success || r == .cannotComplete {
+                if let owner { waitUntilClosed(owner) }
+                return
+            }
         }
         if e.kind == "row" || e.kind == "cell" {
             var target: AXUIElement? = e.ref
@@ -62,6 +66,14 @@ public final class Hands {
         try mouse(e, snap)
     }
 
+    /// A picked menu item flashes before it takes effect. Acting or looking sooner would see the old state.
+    /// The closed menu itself stays readable, so ask its owner whether it still has one.
+    func waitUntilClosed(_ owner: AXUIElement) {
+        let end = Date().addingTimeInterval(1)
+        while Date() < end, AX.elements(owner, kAXChildrenAttribute).contains(where: { AX.string($0, kAXRoleAttribute) == "AXMenu" }) { usleep(15000) }
+        usleep(30000)
+    }
+
     /// Opens a pop-up list and picks an option from it.
     func choose(_ option: String, in e: Element, _ snap: Snapshot) throws {
         guard e.kind == "popup" || e.kind == "menubutton" || e.kind == "combobox" else { throw HandError("\(e.label) is not a list of options") }
@@ -72,9 +84,15 @@ public final class Hands {
                 let items = AX.elements(menu, kAXChildrenAttribute)
                 titles = items.map { AX.string($0, kAXTitleAttribute) ?? "" }
                 if let i = titles.firstIndex(where: { Self.tidy($0) == Self.tidy(option) }) {
+                    let before = AX.string(e.ref, kAXValueAttribute)
                     let r = AX.perform(items[i], kAXPressAction)
-                    if r == .success || r == .cannotComplete { return }
-                    throw HandError("\"\(option)\" did not respond")
+                    guard r == .success || r == .cannotComplete else { throw HandError("\"\(option)\" did not respond") }
+                    waitUntilClosed(e.ref)
+                    // A list that shows its choice must now show this one. Action menus show nothing, so they pass.
+                    if e.kind == "popup", let now = AX.string(e.ref, kAXValueAttribute), now == before, Self.tidy(now) != Self.tidy(option) {
+                        throw HandError("\(e.label) still says \"\(ScreenReader.clean(now, 60))\"")
+                    }
+                    return
                 }
                 if !titles.isEmpty { _ = AX.perform(menu, kAXCancelAction); break }
             }

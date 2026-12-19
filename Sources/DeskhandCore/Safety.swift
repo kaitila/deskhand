@@ -97,12 +97,15 @@ public enum Safety {
     }
 
     static func describe(_ c: Command, _ e: Element?) -> String {
-        let what = e?.label ?? "a control"
+        let kinds = ["textfield": "text field", "textarea": "text area", "searchfield": "search field", "menuitem": "menu item", "popup": "list", "menubutton": "menu"]
+        let what = e.map { "\(kinds[$0.kind] ?? $0.kind) \"\($0.name)\"" } ?? "a control"
+        // Say so when text is cut, or the user would approve something they have not seen.
+        func short(_ t: String) -> String { t.count > 200 ? "\(t.prefix(200))… (\(t.count) characters)" : t }
         return switch c {
         case .click: "click \(what)"
         case .mouse: "click \(what) with the mouse"
-        case .type(_, let t): "type \"\(t.prefix(200))\" into \(what)"
-        case .append(_, let t): "add \"\(t.prefix(200))\" to \(what)"
+        case .type(_, let t): "type \"\(short(t))\" into \(what)"
+        case .append(_, let t): "add \"\(short(t))\" to \(what)"
         case .choose(_, let o): "choose \"\(o)\" in \(what)"
         case .press(let k): "press \(k)"
         case .scroll(let d, _): "scroll \(d ? "down" : "up")"
