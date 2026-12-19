@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 
 public enum Verdict: Equatable {
@@ -49,7 +50,7 @@ public enum Safety {
         return matches(risky, e.name) || riskyAlone.contains(Hands.tidy(e.name))
     }
 
-    public static func judge(_ line: ParsedLine, element: Element?, focused: Element?, bundleID: String, appName: String) -> Verdict {
+    public static func judge(_ line: ParsedLine, element: Element?, focused: Element?, bundleID: String, appName: String, written: Set<String> = []) -> Verdict {
         let c = line.command
         guard c.acts else { return .allow }
         if bundleID == ownBundleID { return .refuse("Deskhand does not operate itself, so it can never approve its own actions") }
@@ -71,7 +72,8 @@ public enum Safety {
         case .menu(let path):
             if path.contains(where: { matches(risky, $0) }) { reason = "choose \(path.joined(separator: " > "))" }
         case .type(_, let t):
-            if let e = element, e.valueLength > 200 { reason = "replace \(e.valueLength) characters in \(e.label) with \(t.count) new ones" }
+            // Not for our own writing, nor when what is there stays.
+            if let e = element, e.valueLength > 200, case let old = Hands.even(AX.string(e.ref, kAXValueAttribute) ?? ""), !written.contains(old), old.isEmpty || !Hands.even(t).contains(old) { reason = "replace \(e.valueLength) characters in \(e.label) with \(t.count) new ones" }
         case .press(let s):
             guard let k = KeyCombo(s) else { break }
             let inText = focused?.isText ?? false
@@ -88,7 +90,7 @@ public enum Safety {
         }
         if reason == nil, shells.contains(bundleID) {
             switch c {
-            case .type, .append, .choose, .press, .click, .mouse, .menu: reason = "act in \(appName), where text can run as a program"
+            case .type, .append, .choose, .edit, .press, .click, .mouse, .menu: reason = "act in \(appName), where text can run as a program"
             default: break
             }
         }
@@ -107,6 +109,8 @@ public enum Safety {
         case .type(_, let t): "type \"\(short(t))\" into \(what)"
         case .append(_, let t): "add \"\(short(t))\" to \(what)"
         case .choose(_, let o): "choose \"\(o)\" in \(what)"
+        case .edit(_, let a, let b): "change \"\(short(a))\" to \"\(short(b))\" in \(what)"
+        case .select(_, let t): t.isEmpty ? "put the cursor in \(what)" : "select \"\(short(t))\" in \(what)"
         case .press(let k): "press \(k)"
         case .scroll(let d, _): "scroll \(d ? "down" : "up")"
         case .menu(let p): "choose \(p.joined(separator: " > "))"
@@ -127,6 +131,8 @@ public enum Safety {
         let s = switch c {
         case .click, .mouse: name
         case .type, .append: "typing"
+        case .edit: "editing"
+        case .select: "selecting"
         case .choose(_, let o): o
         case .press(let k): k.replacingOccurrences(of: "cmd", with: "⌘").replacingOccurrences(of: "shift", with: "⇧").replacingOccurrences(of: "opt", with: "⌥").replacingOccurrences(of: "ctrl", with: "⌃").replacingOccurrences(of: "+", with: "")
         case .scroll: "scrolling"

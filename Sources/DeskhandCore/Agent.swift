@@ -70,6 +70,7 @@ public final class Agent: @unchecked Sendable {
     private var sent = 0, lastUsed = Date()      // Size and age of the conversation.
     private var previous: String?                // Something the planner does not know about how the last task ended.
     private var history: [String] = []
+    private var written: Set<String> = []
     private let lock = NSLock()
     private var stopped = false, held = false, cut = false
     private var cutting: Bool { get { lock.withLock { cut } } set { lock.withLock { cut = newValue } } }
@@ -239,6 +240,7 @@ public final class Agent: @unchecked Sendable {
 
     private func waitWhileHeld() async throws {
         while isHeld, !isStopped { try await Task.sleep(for: .milliseconds(30)) }
+        if !hands.allowForeground {} else if Screen.isLocked { throw Halt(outcome: Outcome(ok: false, message: "Stopped, because the screen is locked")) }
         if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
     }
 
@@ -246,7 +248,7 @@ public final class Agent: @unchecked Sendable {
         try await waitWhileHeld()
         var element: Element?
         switch line.command {
-        case .click(let n), .mouse(let n), .type(let n, _), .append(let n, _), .choose(let n, _), .scroll(_, let n?), .show(let n, _):
+        case .click(let n), .mouse(let n), .type(let n, _), .append(let n, _), .choose(let n, _), .edit(let n, _, _), .select(let n, _), .scroll(_, let n?), .show(let n, _):
             guard let s = t.snap else { throw HandError("no app is open yet; use open first") }
             element = try hands.resolve(n, in: s)
         default: break
@@ -256,7 +258,7 @@ public final class Agent: @unchecked Sendable {
         let app = t.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
         var focused: Element?
         if case .press = line.command, let pid = t.pid { focused = focusedElement(pid) }
-        var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app")
+        var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app", written: written)
         let description = Safety.describe(line.command, element)
         if verdict == .allow, let p = await secondOpinion(line.command, element), p > 0.5 { verdict = .ask(description) }
         if case .refuse = verdict {} else if !options.dryRun, line.command.acts {
@@ -294,8 +296,10 @@ public final class Agent: @unchecked Sendable {
         switch line.command {
         case .click: try hands.click(element!, snap()); usleep(40000)
         case .mouse: try hands.mouse(element!, snap()); usleep(40000)
-        case .type(_, let s): try hands.type(s, into: element!, snap(), append: false)
-        case .append(_, let s): try hands.type(s, into: element!, snap(), append: true)
+        case .type(_, let s): try write(element!, all: true) { try hands.type(s, into: element!, snap(), append: false) }
+        case .append(_, let s): try write(element!) { try hands.type(s, into: element!, snap(), append: true) }
+        case .edit(_, let old, let new): try write(element!) { try hands.edit(old, to: new, in: element!, snap()) }
+        case .select(_, let s): try hands.select(s, in: element!, snap())
         case .choose(_, let o): try hands.choose(o, in: element!, snap()); usleep(40000)
         case .press(let s):
             guard let k = KeyCombo(s) else { throw HandError("unknown key \"\(s)\"") }
@@ -313,6 +317,15 @@ public final class Agent: @unchecked Sendable {
         case .say, .ask, .done, .fail, .now, .drop, .ignore, .clear, .remember: break
         }
         if line.command.acts { t.out.actions += 1 }
+    }
+
+    /// Runs a change to a text field, and remembers the result if all of it is our own writing. That we may replace without asking.
+    private func write(_ e: Element, all: Bool = false, _ change: () throws -> Void) throws {
+        let was = Hands.even(AX.string(e.ref, kAXValueAttribute) ?? "")
+        try change()
+        guard all || was.isEmpty || written.contains(was) else { return }
+        if written.count > 40 { written = [] }
+        written.insert(Hands.even(AX.string(e.ref, kAXValueAttribute) ?? ""))
     }
 
     /// The menu title the cursor should fly to.

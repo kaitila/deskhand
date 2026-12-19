@@ -65,8 +65,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
                 self.sleep()
             }
         }
+        // A locked Mac must not take orders from whoever is standing next to it.
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.lockedWhileOn = self?.overlay.isOn ?? false; self?.sleep() } }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if self?.lockedWhileOn == true { self?.wake() } } }
         wake()
     }
+    private var lockedWhileOn = false
     func applicationWillTerminate(_: Notification) { overlay.off(); conductor.close(); checker?.stop() }
 
     // MARK: On and off
@@ -76,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
 
     private(set) var recordingOver = false
     func wake(playing recording: URL? = nil) {
-        guard !overlay.isOn else { return }
+        guard !overlay.isOn, !Screen.isLocked else { return }
         woke = Date(); unload?.cancel()
         overlay.on(); drawIcon()
         if !AXIsProcessTrusted() {

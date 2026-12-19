@@ -39,7 +39,7 @@ enum Rehearsal {
         let t0 = Double(cpu.ru_utime.tv_sec + cpu.ru_stime.tv_sec) + Double(cpu.ru_utime.tv_usec + cpu.ru_stime.tv_usec) / 1e6
         while ended.map({ Date().timeIntervalSince($0) < 2 }) ?? true {
             try? await Task.sleep(for: .milliseconds(pictures == nil ? 200 : 330))
-            if let pictures { await photograph(name, pictures + String(format: "/%03d.png", n)); n += 1 }
+            if let pictures { await photograph(CommandLine.arguments.firstIndex(of: "--show").map { CommandLine.arguments[$0 + 1] } ?? name, pictures + String(format: "/%03d.png", n)); n += 1 }
             if d.recordingOver, !d.conductor.isWorking { if ended == nil { ended = Date() } } else { ended = nil }
             if Date().timeIntervalSince(began) > 150 { log("gave up waiting"); break }
         }

@@ -155,17 +155,58 @@ public final class Hands {
         }
     }
 
-    /// Editors differ in trailing newlines and non-breaking spaces; that is not a failure.
-    static func same(_ a: String, _ b: String) -> Bool {
-        func n(_ s: String) -> String {
-            s.replacingOccurrences(of: "\u{a0}", with: " ").replacingOccurrences(of: "\r", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Editors differ in trailing newlines, non-breaking spaces and curly quotes; that is not a failure.
+    static func even(_ s: String) -> String {
+        var t = s
+        for (a, b) in [("\u{a0}", " "), ("\r", "\n"), ("\u{2028}", "\n"), ("’", "'"), ("‘", "'"), ("“", "\""), ("”", "\""), ("\u{200b}", ""), ("\u{fffc}", "")] { t = t.replacingOccurrences(of: a, with: b) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static func same(_ a: String, _ b: String) -> Bool { even(a) == even(b) }
+
+    /// Finds words as the planner saw them, where line breaks, quotes and spaces may be written differently.
+    static func find(_ words: String, in text: String) throws -> NSRange {
+        var pattern = ""
+        for part in words.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace) {
+            if !pattern.isEmpty { pattern += "\\s+" }
+            pattern += NSRegularExpression.escapedPattern(for: String(part)).replacingOccurrences(of: "['\"’‘“”]", with: "['\"’‘“”]", options: .regularExpression).replacingOccurrences(of: "[‹<]", with: "[‹<]", options: .regularExpression).replacingOccurrences(of: "[›>]", with: "[›>]", options: .regularExpression)
         }
-        return n(a) == n(b)
+        let found = (try? NSRegularExpression(pattern: pattern).matches(in: text, range: NSRange(text.startIndex..., in: text))) ?? []
+        guard let first = found.first, !pattern.isEmpty else { throw HandError("the words \"\(words.prefix(60))\" are not in that field") }
+        guard found.count == 1 else { throw HandError("\"\(words.prefix(60))\" appears \(found.count) times; quote more of the text around it") }
+        return first.range
     }
 
-    private func paste(_ text: String, into e: Element, _ snap: Snapshot, replacing: Bool) throws {
-        try bringForward(snap.pid)
+    /// Selects words in a field. With no words, puts the cursor at the end.
+    @discardableResult
+    func select(_ words: String, in e: Element, _ snap: Snapshot) throws -> String {
+        guard !e.secure, e.isText else { throw HandError("\(e.label) is not a text field") }
+        let text = AX.string(e.ref, kAXValueAttribute) ?? "", r = words.isEmpty ? NSRange(location: text.utf16.count, length: 0) : try Self.find(words, in: text)
         try focus(e, snap)
+        var range = CFRange(location: r.location, length: r.length)
+        guard let v = AXValueCreate(.cfRange, &range), AX.set(e.ref, kAXSelectedTextRangeAttribute, v) == .success else { throw HandError("\(e.label) does not allow selecting text; use type instead") }
+        usleep(20000)
+        if r.length > 0, let now = AX.string(e.ref, kAXSelectedTextAttribute), !Self.same(now, (text as NSString).substring(with: r)) { throw HandError("could not select that text in \(e.label); use type instead") }
+        return text
+    }
+
+    /// Swaps words for others, leaving everything around them alone.
+    func edit(_ old: String, to new: String, in e: Element, _ snap: Snapshot) throws {
+        let before = try select(old, in: e, snap)
+        let want = (before as NSString).replacingCharacters(in: try Self.find(old, in: before), with: new)
+        func landed() -> Bool {
+            for _ in 0..<8 { if Self.same(AX.string(e.ref, kAXValueAttribute) ?? "", want) { return true }; usleep(20000) }
+            return false
+        }
+        if AX.set(e.ref, kAXSelectedTextAttribute, new as CFString) == .success, landed() { return }
+        guard AX.string(e.ref, kAXValueAttribute) ?? "" == before else { throw HandError("\(e.label) changed in an unexpected way; look at it before going on") }
+        try select(old, in: e, snap)
+        try paste(new, into: e, snap, replacing: false, selected: true)
+        if !landed() { throw HandError("the change did not arrive in \(e.label)") }
+    }
+
+    private func paste(_ text: String, into e: Element, _ snap: Snapshot, replacing: Bool, selected: Bool = false) throws {
+        try bringForward(snap.pid)
+        if !selected { try focus(e, snap) }
         usleep(40000)
         guard let f = AX.element(AX.app(snap.pid), kAXFocusedUIElementAttribute), CFEqual(f, e.ref) || AX.string(f, kAXRoleAttribute) == e.role
         else { throw HandError("\(e.label) would not take focus") }
@@ -184,7 +225,7 @@ public final class Hands {
             usleep(250_000)
             if board.changeCount == ours { board.clearContents(); if !saved.isEmpty { board.writeObjects(saved) } }
         }
-        if replacing { KeyCombo("cmd+a")?.post(to: snap.pid) } else { KeyCombo("cmd+down")?.post(to: snap.pid) }
+        if selected {} else if replacing { KeyCombo("cmd+a")?.post(to: snap.pid) } else { KeyCombo("cmd+down")?.post(to: snap.pid) }
         usleep(30000)
         KeyCombo("cmd+v")?.post(to: snap.pid)
         usleep(120_000)

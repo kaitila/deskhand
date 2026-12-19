@@ -19,10 +19,12 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
         (#"choose 5 "High priority""#, .choose(5, "High priority")), ("press cmd+shift+s", .press("cmd+shift+s")),
         ("scroll down", .scroll(down: true, nil)), ("scroll up 7", .scroll(down: false, 7)),
         (#"menu "File > Save As…""#, .menu(["File", "Save As…"])), ("open Notes", .open("Notes")), (#"open "Visual Studio Code""#, .open("Visual Studio Code")),
+        (#"edit 3 "a \"b\" c" "d, e""#, .edit(3, "a \"b\" c", "d, e")), (#"edit 3 "x" """#, .edit(3, "x", "")), (#"select 2 "Title""#, .select(2, "Title")),
+        (#"show 4 "Press here""#, .show(4, "Press here")), ("now 7", .now(7)), ("drop 7", .drop(7)), ("ignore", .ignore), ("clear", .clear), (#"remember "Sam is my boss""#, .remember("Sam is my boss")),
         ("wait 99999", .wait(5000)), ("done", .done("")), (#"fail "no""#, .fail("no")),
     ]) func reads(_ text: String, _ want: Command) throws { #expect(try CommandParser.parse(text)?.command == want) }
 
-    @Test(arguments: ["rm -rf /", "click", "click x", "click -1", "type 4 hello", "type \"x\"", "type 4 \"open", "menu \"File\"", "scroll sideways", "I will click 3", "open"])
+    @Test(arguments: ["rm -rf /", "click", "click x", "click -1", "type 4 hello", "type \"x\"", "type 4 \"open", "menu \"File\"", "scroll sideways", "I will click 3", "open", "edit 3 \"a\"", "edit 3 \"\" \"b\"", "edit 3 a b", "now"])
     func rejects(_ text: String) { #expect(throws: ParseError.self) { try CommandParser.parse(text) } }
 
     @Test func skipsBlanksAndFences() throws {
@@ -74,6 +76,7 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
     @Test func replacingALongDocumentAsks() throws {
         #expect(asks(try judge(#"type 0 "x""#, element("textarea", "Body", length: 900))))
         #expect(try judge(#"append 0 "x""#, element("textarea", "Body", length: 900)) == .allow)
+        #expect(try judge(#"edit 0 "x" "y""#, element("textarea", "Body", length: 900)) == .allow)
     }
     @Test func menusAndLists() throws {
         #expect(asks(try judge(#"menu "File > Move to Trash""#)))
@@ -124,7 +127,7 @@ private final class Scripted: Planner, AgentUI {
     }
     func stop() {}
     func show(_ e: AgentEvent) { if case .said(let s) = e { said.append(s) } }
-    func confirm(_ a: String) async -> Bool { false }
+    func confirm(_ a: String) async -> Reply { .no }
     func ask(_ q: String) async -> String? { "blue" }
 }
 
@@ -151,7 +154,7 @@ private final class Scripted: Planner, AgentUI {
         final class Stopper: AgentUI {
             var agent: Agent?, said: [String] = []
             func show(_ e: AgentEvent) { if case .said(let s) = e { said.append(s); agent?.stop() } }
-            func confirm(_ a: String) async -> Bool { true }
+            func confirm(_ a: String) async -> Reply { .yes }
             func ask(_ q: String) async -> String? { nil }
         }
         let ui = Stopper(), s = Scripted([[#"say "one""#, #"say "two""#, #"done "finished""#]])
@@ -163,5 +166,219 @@ private final class Scripted: Planner, AgentUI {
         var o = Agent.Options(); o.maxTurns = 3
         let r = await run(Scripted([]), o)
         #expect(!r.ok && r.turns == 3)
+    }
+}
+
+@Suite struct Words {
+    @Test func findsWordsHoweverTheyAreWritten() throws {
+        let t = "Dear Sam,\n\nIt’s “fine” now.\u{a0}See you. See you."
+        func cut(_ w: String) throws -> String { (t as NSString).substring(with: try Hands.find(w, in: t)) }
+        #expect(try cut("It's \"fine\" now.") == "It’s “fine” now.")
+        #expect(try cut("Sam, It's") == "Sam,\n\nIt’s")
+        #expect(throws: HandError.self) { try Hands.find("See you", in: t) }
+        #expect(throws: HandError.self) { try Hands.find("absent", in: t) }
+        #expect(throws: HandError.self) { try Hands.find(" ", in: t) }
+        #expect(try Hands.find("a.c (x)", in: "abc a.c (x)") == NSRange(location: 4, length: 7))
+    }
+    @Test(arguments: [
+        ("Hey, open email. Now write a message to Sam.", ["Hey, open email", "Now write a message to Sam."]),
+        ("Open Safari and find flights to Oslo", ["Open Safari", "find flights to Oslo"]),
+        ("Select message 12. Then set the priority to low.", ["Select message 12", "Then set the priority to low."]),
+        ("Write to Sam that he should check the box and then send it back", ["Write to Sam that he should check the box and then send it back"]),
+        ("Scroll up and then click save", ["Scroll up", "and then click save"]),
+        ("Make a list of fruit, then add bread, and after that print it.", ["Make a list of fruit", "then add bread, and after that print it."]),
+        ("Tell Sam I am late. Then open the calendar.", ["Tell Sam I am late", "Then open the calendar."]),
+        ("Write to Sam. Tell him I am late.", ["Write to Sam. Tell him I am late."]),
+        ("Mark it urgent and save the draft", ["Mark it urgent and save the draft"]),
+        ("What is now showing on the screen?", ["What is now showing on the screen?"]),
+        ("...", []),
+    ]) func splitsIntoTasks(_ said: String, _ want: [String]) { #expect(Conductor.split(said) == want) }
+
+    @Test func onlyAClearYesCounts() {
+        for y in ["Yes.", "Yeah, go ahead", "Yes please", "send it", "Sure, do it.", "Yes, yes", "okay, send it"] { #expect(Conductor.isYes(y), "\(y)") }
+        for n in ["Okay.", "Good", "yes but change the title first", "yesterday", "It looks good", "don't send it", "No, do it later", "Yes, and tell Anna that I will be late today", "please", ""] { #expect(!Conductor.isYes(n), "\(n)") }
+    }
+    @Test func noIsNo() {
+        for n in ["No.", "Nope", "Don't send it!", "don’t do that", "not yet"] { #expect(Conductor.isNo(Shortcuts.plain(n)), "\(n)") }
+        for y in ["no problem", "note this down", "know"] { #expect(!Conductor.isNo(Shortcuts.plain(y)), "\(y)") }
+    }
+    @Test func noisesAreNotRequests() {
+        for y in ["Okay.", "Um", "Oh, right", "Thank you", "Yeah okay great"] { #expect(Conductor.isFiller(y), "\(y)") }
+        for n in ["Do it", "send that", "oh Anna", "scroll", "undo"] { #expect(!Conductor.isFiller(n), "\(n)") }
+    }
+    @Test func controls() {
+        let want: [(String, Conductor.Control)] = [("Stop!", .stop), ("Okay, stop it.", .stop), ("never mind", .skip), ("Hold on.", .pause), ("carry on", .resume), ("Stop listening, please", .sleep), ("Got it, thanks", .clear),
+                    ("stop the music", .none), ("skip to the second page", .none), ("wait for the download", .none), ("cancel my meeting with Sam", .none)]
+        for (s, c) in want { #expect(Conductor.control(Shortcuts.plain(s)) == c, "\(s)") }
+    }
+    @Test func corrections() {
+        for y in ["Actually, make it Thursday", "No, the other one", "Friday instead", "and add a title", "use the blue one instead of the red one"] { #expect(Conductor.soundsLikeCorrection(y), "\(y)") }
+        for n in ["Open Slack", "Then archive the newsletter", "What time is it in Tokyo?"] { #expect(!Conductor.soundsLikeCorrection(n), "\(n)") }
+    }
+    @Test func onlyTheUserCanTeach() {
+        #expect(Notes.allowed(by: "remember that Sam is my boss") && Notes.allowed(by: "From now on use Safari"))
+        #expect(!Notes.allowed(by: "read this page") && !Notes.allowed(by: "summarise the email"))
+    }
+}
+
+/// A planner whose replies the test writes by hand, line by line.
+private final class Puppet: Planner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var messages: [String] = [], line: AsyncThrowingStream<String, Error>.Continuation?
+    var heard: [String] { lock.withLock { messages } }
+    func reply(to m: PlannerMessage) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { c in lock.withLock { messages.append(m.text); line = c } }
+    }
+    func stop() {}
+    func abandon() { lock.withLock { let l = line; line = nil; return l }?.finish() }
+    func say(_ lines: String..., end: Bool = true) {
+        let c = lock.withLock { line }
+        for l in lines { c?.yield(l) }
+        if end { lock.withLock { line = nil }; c?.finish() }
+    }
+}
+
+@MainActor private final class Board: Stage {
+    var jobs: [Job] = [], moods: [Mood] = [], bubbles: [String] = [], marked: [Mark] = []
+    func changed(_ j: [Job], _ m: Mood) { jobs = j; if moods.last != m { moods.append(m) } }
+    func bubble(_ t: String, important: Bool) { bubbles.append(t) }
+    func step(_ t: String) {}
+    func detail(_ t: String) {}
+    func aim(_ r: CGRect?, _ l: String) async {}
+    func marks(_ m: [Mark]) { marked = m }
+    func expect(_ w: [String]) {}
+}
+
+/// Talking while it works. No screen, no microphone, no network.
+@Suite(.serialized) @MainActor struct Talking {
+    private let p = Puppet(), board = Board(), c: Conductor
+    init() {
+        let p = p
+        c = Conductor(hands: Hands(allowForeground: false), checker: nil) { p }
+        c.stage = board
+    }
+    private func until(_ what: String, _ ok: @MainActor () -> Bool) async {
+        for _ in 0..<300 { if ok() { return }; try? await Task.sleep(for: .milliseconds(10)) }
+        Issue.record("never happened: \(what)")
+    }
+    private func states() -> [Job.State] { c.jobs.map(\.state) }
+
+    @Test func tasksRunInTheOrderTheyWereSaid() async {
+        await c.heard(Utterance("Write a note about cats. Then write one about dogs."))
+        await until("first planned") { p.heard.count == 1 }
+        #expect(states() == [.doing, .waiting] && p.heard[0].contains("about cats") && p.heard[0].contains("do not do them yet"))
+        p.say(#"done "Cats""#)
+        await until("second planned") { p.heard.count == 2 }
+        #expect(states() == [.done, .doing] && p.heard[1].contains("about dogs"))
+        p.say(#"done "Dogs""#)
+        await until("idle") { c.mood == .idle && !c.isWorking }
+        #expect(states() == [.done, .done] && board.bubbles == ["Cats", "Dogs"])
+    }
+    @Test func aCorrectionJoinsTheTaskInHand() async {
+        await c.heard(Utterance("Write that lunch is on Friday"))
+        await until("planned") { p.heard.count == 1 }
+        await c.heard(Utterance("Actually, make it Thursday"))
+        p.say(#"say "Friday it is""#, #"done "Friday""#)
+        await until("told") { p.heard.count == 2 }
+        #expect(p.heard[1].contains("make it Thursday") && board.bubbles.isEmpty, "what was planned before the correction must not run")
+        p.say("now 2", #"done "Thursday""#)
+        await until("idle") { !c.isWorking }
+        #expect(states() == [.done, .dropped] && board.bubbles == ["Thursday"])
+    }
+    @Test func somethingElseWaitsItsTurn() async {
+        await c.heard(Utterance("Write that lunch is on Friday"))
+        await until("planned") { p.heard.count == 1 }
+        await c.heard(Utterance("Archive the newsletter"))
+        p.say(#"done "Friday""#)
+        await until("told") { p.heard.count == 2 }
+        p.say(#"done "Friday""#)
+        await until("next task") { p.heard.count == 3 }
+        #expect(states() == [.done, .doing] && p.heard[2].contains("Archive the newsletter"))
+        p.say(#"done "Archived""#)
+        await until("idle") { !c.isWorking }
+    }
+    @Test func stopMeansEverything() async {
+        await c.heard(Utterance("Write a note about cats. Then write one about dogs."))
+        await until("planned") { p.heard.count == 1 }
+        await c.heard(Utterance("Stop!"))
+        await until("idle") { !c.isWorking }
+        #expect(states() == [.dropped, .dropped] || states() == [.failed, .dropped])
+        #expect(p.heard.count == 1 && board.bubbles == ["Stopped"])
+        await c.heard(Utterance("Write about birds"))
+        await until("works again") { p.heard.count == 2 }
+        p.say(#"done "Birds""#)
+        await until("idle") { !c.isWorking }
+        #expect(board.bubbles.last == "Birds")
+    }
+    @Test func skipLeavesTheRest() async {
+        await c.heard(Utterance("Write a note about cats. Then write one about dogs."))
+        await until("planned") { p.heard.count == 1 }
+        await c.heard(Utterance("Never mind."))
+        await until("second planned") { p.heard.count == 2 }
+        #expect(p.heard[1].contains("about dogs"))
+        p.say(#"done "Dogs""#)
+        await until("idle") { !c.isWorking }
+        #expect(states().last == .done)
+    }
+    @Test func pauseAndCarryOn() async {
+        await c.heard(Utterance("Write a note about cats"))
+        await until("planned") { p.heard.count == 1 }
+        await c.heard(Utterance("Hold on"))
+        #expect(c.mood == .paused)
+        await c.heard(Utterance("Carry on"))
+        #expect(c.mood == .working)
+        p.say(#"done "Cats""#)
+        await until("idle") { !c.isWorking }
+    }
+    @Test func approvalNeedsAYesSaidAfterTheQuestion() async {
+        let early = Date()
+        async let reply = c.confirm("send it")
+        await until("asked") { c.mood == .confirming("send it") }
+        await c.heard(Utterance("Yes", began: early.addingTimeInterval(-1)))
+        #expect(c.mood == .confirming("send it"), "an old yes must not approve a new question")
+        await c.heard(Utterance("Okay"))
+        #expect(board.bubbles == ["Say yes or no", "Say yes or no"])
+        await c.heard(Utterance("Yes"))
+        #expect(await reply == .yes)
+    }
+    @Test func approvalCanBeRefusedOrRedirected() async {
+        async let first = c.confirm("send it")
+        await until("asked") { c.mood == .confirming("send it") }
+        await c.heard(Utterance("No"))
+        #expect(await first == .no)
+        async let second = c.confirm("send it")
+        await until("asked") { c.mood == .confirming("send it") }
+        await c.heard(Utterance("Change the title to hello first"))
+        #expect(await second == .instead("Change the title to hello first"))
+        async let third = c.confirm("send it")
+        await until("asked") { c.mood == .confirming("send it") }
+        c.stopEverything()
+        #expect(await third == .no)
+    }
+    @Test func aQuestionIsAnsweredByTheNextThingSaid() async {
+        await c.heard(Utterance("Write to Sam"))
+        await until("planned") { p.heard.count == 1 }
+        p.say(#"ask "Which Sam?""#)
+        await until("asked") { c.mood == .asking("Which Sam?") }
+        await c.heard(Utterance("Sam Lee"))
+        await until("told") { p.heard.count == 2 }
+        #expect(p.heard[1].contains("answered: Sam Lee") && c.jobs.count == 1)
+        p.say(#"done "Written""#)
+        await until("idle") { !c.isWorking }
+    }
+    @Test func talkThatIsNotForUsLeavesNoTrace() async {
+        await c.heard(Utterance("I saw that film yesterday"))
+        await until("planned") { p.heard.count == 1 }
+        p.say("ignore")
+        await until("idle") { !c.isWorking }
+        #expect(states() == [.dropped] && board.bubbles.isEmpty)
+        for s in ["Yes", "No", "Okay", "Um"] { await c.heard(Utterance(s)) }
+        #expect(c.jobs.count == 1 && !c.isWorking)
+    }
+    @Test func stopListeningTurnsOff() async {
+        var off = false
+        c.onSleep = { off = true }
+        await c.heard(Utterance("Stop listening, please."))
+        #expect(off && c.jobs.isEmpty)
     }
 }

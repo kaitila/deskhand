@@ -150,7 +150,12 @@ public enum ScreenReader {
                     case "row", "cell":
                         if (v[13] as? Bool) == true { value = "selected" }
                     default:
-                        if let s = v[4] as? String { length = s.count; value = clean(s, 300) }
+                        if let s = v[4] as? String {
+                            length = s.count
+                            // Writing in progress is shown in full, line by line, so it can be edited. Line breaks are spelled out and cannot forge ours.
+                            let room = role == "AXTextArea" ? 4000 : 300
+                            value = kind == "textarea" ? clean(s.prefix(room).split(separator: "\n", omittingEmptySubsequences: false).map { clean(String($0), room) }.joined(separator: "\\n"), room) : clean(s, room)
+                        }
                         else if let n = v[4] as? NSNumber { value = n.stringValue }
                     }
                 }

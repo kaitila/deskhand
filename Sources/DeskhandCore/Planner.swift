@@ -42,6 +42,9 @@ public final class ClaudePlanner: Planner {
     click N                  press a control, select a row, or focus a field
     type N "text"            replace the contents of a text field (JSON string, \\n for a new line)
     append N "text"          add to the end of a text field
+    edit N "old" "new"       change words inside a text field and leave the rest and its formatting alone; quote enough to be unique. \
+    To add before something, repeat it: edit N "Dear Sam" "Title\\nDear Sam"
+    select N "words"         select words in a text field, for example before press cmd+b; select N "" puts the cursor at the end
     choose N "option"        pick an option from a popup in one step; a wrong guess lists the real options
     press cmd+s              a key or shortcut, sent to the app
     menu "File > Save As…"   a menu bar command; quick and reliable, works without opening the menu
@@ -63,6 +66,7 @@ public final class ClaudePlanner: Planner {
     Rules
     - Write every step you can predict in one reply; each extra round trip costs a second. Stop after a step whose result you need to see, \
     such as opening an app, a page or a dialog. You always get the new screen by itself; do not use wait or look just to check your work.
+    - Change existing writing with edit. Use type on a field with text only to replace all of it.
     - Numbers belong to the newest screen only, and to that one window.
     - End with done when your steps complete the task. Do not say done if you expect more screens first.
     - Put ! before any step that sends, posts, submits, pays, buys, deletes or cannot be undone, for example: ! click 12. The user is asked first, \

@@ -68,6 +68,8 @@ enum AX {
     /// The window the user would be typing into.
     static func window(of pid: pid_t) -> AXUIElement? {
         let a = app(pid)
-        return element(a, kAXFocusedWindowAttribute) ?? element(a, kAXMainWindowAttribute) ?? elements(a, kAXWindowsAttribute).first
+        // Some apps answer with themselves when they have no window; that would list their menus as if they were on screen.
+        func real(_ e: AXUIElement?) -> AXUIElement? { e.flatMap { string($0, kAXRoleAttribute) == "AXApplication" ? nil : $0 } }
+        return real(element(a, kAXFocusedWindowAttribute)) ?? real(element(a, kAXMainWindowAttribute)) ?? elements(a, kAXWindowsAttribute).lazy.compactMap(real).first
     }
 }

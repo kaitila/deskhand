@@ -7,6 +7,8 @@ public enum Command: Equatable {
     case type(Int, String)
     case append(Int, String)
     case choose(Int, String)
+    case edit(Int, String, String)   // Swap some words for others, leaving the rest and its formatting alone.
+    case select(Int, String)
     case press(String)
     case scroll(down: Bool, Int?)
     case menu([String])
@@ -28,7 +30,7 @@ public enum Command: Equatable {
     /// True when the command changes something on screen.
     var acts: Bool {
         switch self {
-        case .click, .mouse, .type, .append, .choose, .press, .scroll, .menu, .open, .find: true
+        case .click, .mouse, .type, .append, .choose, .edit, .select, .press, .scroll, .menu, .open, .find: true
         default: false
         }
     }
@@ -45,6 +47,17 @@ public struct ParseError: Error, CustomStringConvertible {
 }
 
 public enum CommandParser {
+    /// Puts a comma between two quoted strings, so they can be read as a JSON list.
+    private static func comma(_ s: String) -> String {
+        var inside = false, escaped = false, quotes = 0, out = ""
+        for c in s {
+            out.append(c)
+            if escaped { escaped = false; continue }
+            if c == "\\" { escaped = true } else if c == "\"" { inside.toggle(); quotes += 1; if quotes == 2 { out.append(",") } }
+        }
+        return out
+    }
+
     /// Returns nil for blank lines and code fences.
     public static func parse(_ raw: String) throws -> ParsedLine? {
         var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -81,6 +94,12 @@ public enum CommandParser {
         case "type": let (n, t) = try idAndText(); command = .type(n, t)
         case "append": let (n, t) = try idAndText(); command = .append(n, t)
         case "choose": let (n, t) = try idAndText(); command = .choose(n, t)
+        case "select": let (n, t) = try idAndText(); command = .select(n, t)
+        case "edit":
+            let p = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            guard p.count == 2, let d = "[\(Self.comma(p[1]))]".data(using: .utf8), let two = try? JSONSerialization.jsonObject(with: d) as? [String], two.count == 2, !two[0].isEmpty
+            else { throw bad("expected a number, the exact words to change, and the new words, both in quotes") }
+            command = .edit(try id(p[0]), two[0], two[1])
         case "press": command = .press(try required(text(rest)))
         case "scroll":
             let p = rest.split(separator: " ").map(String.init)

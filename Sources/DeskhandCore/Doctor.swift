@@ -2,6 +2,10 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
+public enum Screen {
+    public static var isLocked: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
+}
+
 public enum Doctor {
     public static func report() -> [(String, Bool, String)] {
         let cache = ProcessInfo.processInfo.environment["HF_HOME"].map { $0 + "/hub" } ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.cache/huggingface/hub"

@@ -106,6 +106,7 @@ public final class Conductor: AgentUI {
                 if u.began > c.shown { answer(Self.isYes(words) ? .yes : .no) } else { stage?.bubble("Say yes or no", important: true) }
                 return
             }
+            if Self.isFiller(words) { stage?.bubble("Say yes or no", important: true); return }
             if await isForUs(words, strict: true) { lastActivity = Date(); answer(.instead(words)) }
             return
         }
@@ -115,6 +116,8 @@ public final class Conductor: AgentUI {
         if Self.isYes(words), Date().timeIntervalSince(lastAnswer) < 4 || !plain.contains("it") { return }
         // "No, no, no" at what it is doing.
         if Self.isNo(plain) { if isWorking { skip(); stage?.bubble("Stopped", important: false) }; return }
+
+        if Self.isFiller(words) { return }
 
         // 3. Talk that is not for us stays on this Mac.
         guard await isForUs(words, strict: false) else { stage?.detail("not for me: \(words)"); return }
@@ -175,7 +178,8 @@ public final class Conductor: AgentUI {
                 let agent = agent!
                 let r = await Task.detached { await agent.run(job.text, in: target, pointer: job.follows ? nil : job.pointer, context: context) }.value
                 if let k = jobs.firstIndex(where: { $0.id == job.id }), jobs[k].state == .doing { finish(job.id, r.ignored ? .dropped : r.ok ? .done : .failed) }
-                if !r.ignored, r.message != "Stopped" { stage?.bubble(r.message, important: !r.ok || r.actions == 0) }
+                // A one-step shortcut speaks for itself.
+                if !r.ignored, r.message != "Stopped", !(r.ok && r.turns == 0) { stage?.bubble(r.message, important: !r.ok || r.actions == 0) }
                 stage?.detail(String(format: "task %d: %d actions, %d turns, first action after %.2f s, %.2f s in total", job.id, r.actions, r.turns, r.firstActionSeconds ?? 0, r.seconds))
                 lastActivity = Date()
             }
@@ -292,6 +296,9 @@ public final class Conductor: AgentUI {
         return [" yes ", " yeah ", " yep ", " yup ", " sure ", " go ahead ", " do it ", " send it ", " confirm ", " confirmed ", " approve ", " approved "].contains { t.contains($0) }
     }
     nonisolated private static let yesWords: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "go", "ahead", "do", "it", "send", "that", "confirm", "confirmed", "approve", "approved", "correct", "looks", "good", "and", "now", "thanks"]
+    /// Sounds people make that ask for nothing.
+    nonisolated static func isFiller(_ s: String) -> Bool { words(s).allSatisfy { yesWords.contains($0) || fillers.contains($0) } && !["do", "go", "send"].contains { words(s).contains($0) } }
+    nonisolated private static let fillers: Set<String> = ["um", "uh", "uhm", "hmm", "hm", "mm", "mhm", "ah", "oh", "er", "hey", "hi", "hello", "right", "well", "so", "great", "nice", "cool", "perfect", "wow", "thank", "you", "alright", "all", "then", "the", "a", "i", "but"]
     nonisolated static func isNo(_ plain: String) -> Bool {
         ["no", "nope", "nah", "don't", "do not", "no don't", "don't do it", "don't do that", "don't send it", "don't send", "no thanks", "no no", "no no no", "not yet", "decline", "deny", "dismiss"].contains(plain)
     }
@@ -306,13 +313,16 @@ public final class Conductor: AgentUI {
 
     nonisolated private static let verbs = "open|write|send|reply|respond|go|click|press|scroll|find|search|look|close|save|add|make|create|copy|paste|move|delete|check|show|put|set|select|read|switch|mark|archive|schedule|book|summari[sz]e|start|play|rename|draft|tell me|give me|fill|turn|change|download|upload|type|take|get|compose|email|message"
     nonisolated private static let breaks = try! NSRegularExpression(
-        pattern: "(?:[.!?;,]\\s+|\\s+)(?=(?:and then|then|after that|and after that|next|finally|and finally|and now)[, ]+(?:please )?(?:\(verbs))\\b)|[.!?;]\\s+(?=(?:now|also|and also|and)[, ]+(?:please )?(?:\(verbs))\\b)", options: .caseInsensitive)
+        pattern: "(?:[.!?;,]\\s+|(?<!\\band)\\s+)(?=(?:and then|then|after that|and after that|next|finally|and finally|and now)[, ]+(?:please )?(?:\(verbs))\\b)|[.!?;]\\s+(?=(?:now|also|and also|and)[, ]+(?:please )?(?:\(verbs))\\b)", options: .caseInsensitive)
 
     /// "Open email. Now write to Sam, then scroll down" is three tasks. When in doubt it stays one; Claude can do several things in one task.
     nonisolated static func split(_ s: String) -> [String] {
         var parts: [String] = [], from = s.startIndex
         for m in breaks.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
             guard let r = Range(m.range, in: s) else { continue }
+            // "Write to Sam that he should sign it and then send it back" is one message, not two tasks.
+            let sentence = s[from..<r.lowerBound]
+            if !".!?;".contains(s[r.lowerBound]), sentence.range(of: "\\b(that|saying|says?|tell|telling|ask|asking|type|dictate)\\b", options: [.regularExpression, .caseInsensitive]) != nil { continue }
             parts.append(String(s[from..<r.lowerBound])); from = r.upperBound
         }
         parts.append(String(s[from...]))
