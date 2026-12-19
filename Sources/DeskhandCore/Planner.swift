@@ -135,7 +135,10 @@ public final class ClaudePlanner: Planner {
             current = nil; partial = ""; skipping += 1
             return c
         }
-        c?.finish()
+        guard let c else { return }
+        // Without this Claude writes the old reply to the end first; measured, the next answer then took 16 s instead of 0.5.
+        try? child.send(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
+        c.finish()
     }
     deinit { child.stop() }
 

@@ -317,9 +317,9 @@ private final class Puppet: Planner, @unchecked Sendable {
         await c.heard(Utterance("Never mind."))
         await until("second planned") { p.heard.count == 2 }
         #expect(p.heard[1].contains("about dogs"))
-        p.say(#"done "Dogs""#)
+        p.say(#"say "Dogs bark""#, #"done "Dogs""#)
         await until("idle") { !c.isWorking }
-        #expect(states().last == .done)
+        #expect(states().last == .done && board.bubbles == ["Dogs bark"], "a summary must not replace the answer")
     }
     @Test func pauseAndCarryOn() async {
         await c.heard(Utterance("Write a note about cats"))

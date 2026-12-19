@@ -49,7 +49,7 @@ public final class Ear: @unchecked Sendable {
         return t
     }
 
-    static let commonWords = ["open email", "mark it urgent", "scroll down", "scroll up", "stop", "skip this", "go ahead", "send it", "yes", "never mind", "new tab", "reply", "draft", "undo", "calendar", "archive"]
+    static let commonWords = ["Deskhand", "open email", "mark it urgent", "scroll down", "scroll up", "stop", "skip this", "go ahead", "send it", "yes", "never mind", "new tab", "reply", "draft", "undo", "calendar", "archive"]
 
     /// Words likely to come up: app names, people, and what is on screen. This is what makes names come out right.
     public func expect(_ words: [String]) {

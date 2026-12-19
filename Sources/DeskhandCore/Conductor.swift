@@ -47,7 +47,8 @@ public final class Conductor: AgentUI {
     public weak var stage: Stage?
     /// Where the user is, when they are not following up on something.
     public var whereabouts: () -> (app: pid_t?, pointer: CGPoint?) = { (nil, nil) }
-    public private(set) var lastActivity = Date()
+    /// When we were last of use. Talk that turned out not to be for us does not count.
+    public private(set) var lastActivity = Date.distantPast
     /// Set when the user asks us to stop listening.
     public var onSleep: () -> Void = {}
 
@@ -172,7 +173,8 @@ public final class Conductor: AgentUI {
 
     /// Spoken and checked: adds tasks and gets going.
     public func file(_ words: String, sure: Bool = true) {
-        lastActivity = Date(); lastFiled = Date()
+        if sure { lastActivity = Date() }
+        lastFiled = Date()
         let place = whereabouts(), busy = isWorking
         for (i, part) in Self.split(words).enumerated() {
             var j = Job(id: nextID, text: part)
@@ -186,12 +188,13 @@ public final class Conductor: AgentUI {
 
     private func isForUs(_ words: String, strict: Bool) async -> Bool {
         confidence = 1
-        if Shortcuts.match(words) != nil { return true }
+        if Shortcuts.match(words) != nil || Self.callsUs(words) { return true }
         guard let checker, let p = await checker.isRequest(words) else { return true }
         confidence = p
         stage?.detail(String(format: "for me? %+.1f", p))
-        // Kept low on purpose: Claude sorts out the doubtful ones. While working, "Thursday, not Friday" has to get through.
-        return p > (strict ? -0.5 : isWorking ? -1 : -0.6)
+        // Kept low on purpose: Claude sorts out the doubtful ones. In the middle of something, "Thursday, not Friday" has to get through.
+        let engaged = isWorking || Date().timeIntervalSince(lastActivity) < 12
+        return p > (strict ? -0.5 : engaged ? -1 : -0.6)
     }
 
     // MARK: Working
@@ -213,10 +216,10 @@ public final class Conductor: AgentUI {
                 let agent = agent!
                 let r = await Task.detached { await agent.run(job.text, in: target, pointer: job.follows ? nil : job.pointer, context: context) }.value
                 if let k = jobs.firstIndex(where: { $0.id == job.id }), jobs[k].state == .doing { finish(job.id, r.ignored ? .dropped : r.ok ? .done : .failed) }
-                // A one-step shortcut speaks for itself.
-                if !r.ignored, r.message != "Stopped", !(r.ok && r.turns == 0) { stage?.bubble(r.message, important: !r.ok || r.actions == 0) }
+                // A one-step shortcut speaks for itself, and an answer should not be replaced by "done".
+                if !r.ignored, r.message != "Stopped", !(r.ok && (r.turns == 0 || r.said)) { stage?.bubble(r.message, important: !r.ok || r.actions == 0) }
                 stage?.detail(String(format: "task %d: %d actions, %d turns, first action after %.2f s, %.2f s in total", job.id, r.actions, r.turns, r.firstActionSeconds ?? 0, r.seconds))
-                lastActivity = Date()
+                if !r.ignored { lastActivity = Date() }
             }
             runner = nil; mood = .idle
             warmUp()
@@ -242,7 +245,7 @@ public final class Conductor: AgentUI {
         if question != nil { answerQuestion(nil) }
     }
     public func resume() { pausedByUser = false; agent.hold(false); mood = isWorking ? .working : .idle }
-    public func clearMarks() { marks = []; stage?.marks([]) }
+    public func clearMarks() { if !marks.isEmpty { marks = []; stage?.marks([]) } }
 
     public func answer(_ r: Reply) {
         guard let c = confirmation else { return }
@@ -334,6 +337,7 @@ public final class Conductor: AgentUI {
         return [" yes ", " yeah ", " yep ", " yup ", " sure ", " go ahead ", " do it ", " send it ", " confirm ", " confirmed ", " approve ", " approved "].contains { t.contains($0) }
     }
     nonisolated private static let yesWords: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "go", "ahead", "do", "it", "send", "that", "confirm", "confirmed", "approve", "approved", "correct", "looks", "good", "and", "now", "thanks"]
+    nonisolated static func callsUs(_ s: String) -> Bool { s.lowercased().prefix(20).contains("deskhand") || s.lowercased().prefix(20).contains("desk hand") }
     /// Sounds people make that ask for nothing.
     nonisolated static func isFiller(_ s: String) -> Bool { words(s).allSatisfy { yesWords.contains($0) || fillers.contains($0) } && !["do", "go", "send"].contains { words(s).contains($0) } }
     nonisolated private static let fillers: Set<String> = ["um", "uh", "uhm", "hmm", "hm", "mm", "mhm", "ah", "oh", "er", "hey", "hi", "hello", "right", "well", "so", "great", "nice", "cool", "perfect", "wow", "thank", "you", "alright", "all", "then", "the", "a", "i", "but"]

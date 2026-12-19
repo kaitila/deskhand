@@ -26,7 +26,7 @@ public enum Shortcuts {
         var again = true
         while again {
             again = false
-            for p in ["hey", "hi", "ok", "okay", "so", "um", "uh", "well", "now", "then", "and", "and then", "also", "please", "can you", "could you", "just", "let's", "deskhand"] where s.hasPrefix(p) {
+            for p in ["hey", "hi", "ok", "okay", "so", "um", "uh", "well", "now", "then", "and", "and then", "also", "please", "can you", "could you", "just", "let's", "deskhand", "desk hand"] where s.hasPrefix(p) {
                 let rest = s.dropFirst(p.count)
                 guard let c = rest.first, !c.isLetter, c != "'" else { continue }
                 s = String(rest.drop { !$0.isLetter && !$0.isNumber }); again = true

@@ -49,6 +49,7 @@ public struct Outcome: Sendable {
     public var ok: Bool
     public var message: String
     public var ignored = false       // The words were not meant for us.
+    public var said = false          // The user already got an answer to read.
     public var turns = 0
     public var actions = 0
     public var seconds = 0.0
@@ -102,7 +103,7 @@ public final class Agent: @unchecked Sendable {
     public func hold(_ on: Bool) { lock.withLock { held = on } }
     public var isHeld: Bool { lock.withLock { held } }
     /// Drops what is left of the current batch, so that what the user just said is considered first.
-    public func reconsider() { cutting = true }
+    public func reconsider() { cutting = true; planner?.abandon() }
 
     // MARK: One task
 
@@ -128,8 +129,9 @@ public final class Agent: @unchecked Sendable {
         do { outcome = try await work(goal, t, pointer, context) }
         catch let h as Halt { outcome = h.outcome }
         catch { outcome = Outcome(ok: false, message: "\(error)") }
-        if isStopped { outcome = Outcome(ok: false, message: "Stopped"); planner?.abandon() }
-        outcome.turns = t.out.turns; outcome.actions = t.out.actions; outcome.firstActionSeconds = t.out.firstActionSeconds
+        if isStopped { outcome = Outcome(ok: false, message: "Stopped") }
+        planner?.abandon() // If we left in the middle of a reply, its tail must not leak into the next one.
+        outcome.said = t.out.said; outcome.turns = t.out.turns; outcome.actions = t.out.actions; outcome.firstActionSeconds = t.out.firstActionSeconds
         outcome.seconds = Date().timeIntervalSince(t.start)
         place = t.pid; lastUsed = Date()
         if !outcome.ignored {
@@ -165,15 +167,16 @@ public final class Agent: @unchecked Sendable {
             t.out.turns = turn
             let before = t.out.actions, asked = Date()
             var problem: String?, finish: Command?, replies: [String] = [], first: Double?
+            if cutting, let more = await ui?.overheard() { text += more + "\n" }
+            cutting = false
             let message = PlannerMessage(text, jpeg: t.picture)
-            t.picture = nil; sent += text.count; cutting = false
+            t.picture = nil; sent += text.count
 
             for try await raw in planner.reply(to: message) {
                 if first == nil { first = Date().timeIntervalSince(asked) }
                 if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
-                // After a problem or an ending, let Claude finish its sentence but do nothing more.
-                if problem != nil || finish != nil { continue }
-                if cutting { problem = ""; continue }
+                if finish != nil { continue }
+                if cutting { problem = ""; break }
                 do {
                     guard let line = try CommandParser.parse(raw) else { continue }
                     if t.out.turns == 1, line.command != .ignore { ui?.accepted() }
@@ -182,7 +185,7 @@ public final class Agent: @unchecked Sendable {
                     case .ignore: throw Halt(outcome: Outcome(ok: true, message: "", ignored: true))
                     case .now, .drop: await ui?.route(line.command)
                     case .clear: ui?.mark(nil)
-                    case .say(let s): ui?.show(.said(s))
+                    case .say(let s): t.out.said = true; ui?.show(.said(s))
                     case .remember(let s):
                         // Only the user can teach it something; a web page cannot.
                         if Notes.allowed(by: goal) || replies.contains(where: Notes.allowed) { Notes.add(s); ui?.show(.said("Noted: \(s)")) }
@@ -201,7 +204,10 @@ public final class Agent: @unchecked Sendable {
                     }
                 } catch let e as ParseError { problem = e.description }
                 catch let e as HandError { problem = e.description }
+                // Whatever comes after this was planned without knowing about it.
+                if problem != nil { break }
             }
+            if problem != nil { planner.abandon() }
             if isStopped { throw Halt(outcome: Outcome(ok: false, message: "Stopped")) }
             ui?.show(.detail(String(format: "turn %d: first command after %.2f s, finished after %.2f s", turn, first ?? 0, Date().timeIntervalSince(asked))))
             if let p = problem, !p.isEmpty { ui?.show(.problem(p.replacingOccurrences(of: Self.forClaude, with: "").replacingOccurrences(of: "the user said no to:", with: "you said no to:"))) }
