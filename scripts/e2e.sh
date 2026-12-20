@@ -39,7 +39,8 @@ reset; check "uses the menu bar" 's["to"]=="" and s["log"]==[]'
 out=$(screen); check "never reads a password" '"hunter2" not in out and "password" in out'
 run "type $(id textarea) \"First line.\\nIt’s “fine”.\\nLast.\"" "edit $(id textarea) \"It's \\\"fine\\\".\" \"Good.\"" "edit $(id textarea) \"First line\" \"Title\\nFirst line\""
 check "edits words and leaves the rest" 's["body"]=="Title\nFirst line.\nGood.\nLast."'
-run "edit $(id textarea) \"line\" \"x\"" ; run "edit $(id textarea) \"absent\" \"x\""; check "does not guess which words to edit" 's["body"]=="Title\nFirst line.\nGood.\nLast." and "not in that field" in out'
+run "edit $(id textarea) \"st\" \"x\""; check "asks for more words when several places match" 's["body"]=="Title\nFirst line.\nGood.\nLast." and "appears 2 times" in out'
+run "edit $(id textarea) \"absent\" \"x\""; check "does not guess which words to edit" 's["body"]=="Title\nFirst line.\nGood.\nLast." and "not in that field" in out'
 reset
 run "type $(id 'Mail password') \"x\""; check "never types a password" 's["secret"]=="hunter2" and "not allowed" in out'
 run "click $(id 'button "Send"')"; check "does not send without a yes" '"SENT" not in s["log"]'
