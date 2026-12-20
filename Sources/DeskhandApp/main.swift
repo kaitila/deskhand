@@ -93,11 +93,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
 
     // MARK: Permission
 
-    private static let noAccess = "I can't see or use any app until you allow it: System Settings > Privacy & Security > Accessibility. If Deskhand is already on there, turn it off and on again."
+    private static let noAccess = "I can't use your apps until you turn on Deskhand in System Settings > Privacy & Security > Accessibility. I'll notice by myself."
     private var granted: Timer?
     /// macOS shows its own prompt once. After that we wait quietly until it is allowed, so nothing has to be restarted.
     private func askForAccess() {
         guard granted == nil else { return }
+        // An entry made for a build with another signature never matches again, and switching it off and on does not update it.
+        // We are not allowed now, so nothing is lost by removing our own entry and asking afresh.
+        if let me = Bundle.main.bundleIdentifier, let p = try? Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"), arguments: ["reset", "Accessibility", me]) { p.waitUntilExit() }
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         granted = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
             MainActor.assumeIsolated {
