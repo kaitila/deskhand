@@ -78,9 +78,17 @@ public final class Checker {
         let said = "Someone says: \"\(words)\""
         guard let a = await yes("Is this an instruction or question for a computer assistant, rather than talk between people?", about: said),
               let b = await yes("Could this be done on a computer by clicking and typing?", about: said) else { return nil }
-        func odds(_ p: Double) -> Double { log(max(p, 1e-4) / max(1 - p, 1e-4)) }
         return (odds(a) + odds(b)) / 2
     }
+
+    /// Whether pressing something with this label does lasting harm, such as sending or paying. Two questions: one alone also stops Reply, Save and Print.
+    public func isRisky(_ label: String) async -> Bool {
+        guard let a = await yes("Would this action send, publish, buy, pay, submit or permanently delete something?", about: "Next action: click \"\(label)\""),
+              let b = await yes("Would pressing this button by accident be a serious problem?", about: "The button says: \"\(label)\"") else { return false }
+        return (odds(a) + odds(b)) / 2 > -0.25
+    }
+
+    private func odds(_ p: Double) -> Double { log(max(p, 1e-4) / max(1 - p, 1e-4)) }
 
     /// Whether these words could be the answer to a question we asked.
     public func isAnswer(_ words: String, to question: String) async -> Bool {

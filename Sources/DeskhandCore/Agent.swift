@@ -294,7 +294,7 @@ public final class Agent: @unchecked Sendable {
         if case .press = line.command, let pid = t.pid { focused = focusedElement(pid) }
         var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app", written: written)
         let description = Safety.describe(line.command, element)
-        if verdict == .allow, let p = await secondOpinion(line.command, element), p > 0.5 { verdict = .ask(description) }
+        if verdict == .allow, await secondOpinion(line.command, element) { verdict = .ask(description) }
         if case .refuse = verdict {} else if !options.dryRun, line.command.acts {
             // The cursor can only fly to what the user can see. Work on another desktop is just named.
             let seen = t.snap.map { Desk.isVisible($0.pid, $0.window) } ?? true, label = Safety.brief(line.command, element)
@@ -418,18 +418,18 @@ public final class Agent: @unchecked Sendable {
     // MARK: The local model's two jobs here
 
     /// Catches risky controls the word list misses. Only for things that get pressed.
-    private func secondOpinion(_ c: Command, _ e: Element?) async -> Double? {
-        guard let checker else { return nil }
+    private func secondOpinion(_ c: Command, _ e: Element?) async -> Bool {
+        guard let checker else { return false }
         let label: String
         switch c {
         case .click, .mouse:
-            guard let e, ["button", "menuitem", "menubutton"].contains(e.kind), e.name != "unnamed" else { return nil }
+            guard let e, ["button", "menuitem", "menubutton"].contains(e.kind), e.name != "unnamed" else { return false }
             label = e.name
         case .menu(let p): label = p.last ?? ""
         case .find(let d), .choose(_, let d): label = d
-        default: return nil
+        default: return false
         }
-        return await checker.yes("Would this action send, publish, buy, pay, submit or permanently delete something?", about: "Next action: click \"\(label)\"")
+        return await checker.isRisky(label)
     }
 
     private func looksDone(_ goal: String, _ t: Task_) async -> Double? {

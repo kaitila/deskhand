@@ -70,7 +70,7 @@ Measured on an Apple M5 with 16 GB:
 
 ## Safety
 
-It asks first before anything that looks like sending, posting, paying, deleting or quitting, before anything in a terminal or System Settings, and before replacing a long text it did not write. These checks are ordinary code that runs on the real control, so Claude cannot skip them. Claude and the local model can only add caution.
+It asks first before anything that looks like sending, posting, paying or deleting, before anything in a terminal or System Settings, and before replacing a long text it did not write. These checks are ordinary code that runs on the real control, so Claude cannot skip them. Claude and the local model can only add caution.
 
 A yes only counts if you started saying it after the question appeared. No answer means no.
 

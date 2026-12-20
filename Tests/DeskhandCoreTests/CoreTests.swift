@@ -38,10 +38,12 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
 }
 
 @Suite struct SafetyRules {
-    @Test(arguments: ["Send", "Send Now", "Place order", "Delete", "Move to Trash", "Pay €20", "Post", "Don't Save", "Don’t Save", "Lähetä", "Löschen", "Supprimer", "Order", "Revoke access", "Empty Trash…"])
+    @Test(arguments: ["Send", "Send Now", "Place order", "Delete", "Move to Trash", "Pay €20", "Post", "Don't Save", "Don’t Save", "Lähetä", "Löschen", "Supprimer", "Order", "Revoke access", "Empty Trash…",
+                      "Ajoita lähetys", "Tyhjennä roskakori", "Hylkää luonnos", "Tee tilaus", "Sulje tili", "Cancel my subscription", "Cancel booking", "Leave channel", "Leave", "Poistu", "Book table", "Upgrade to Pro", "Clear all data", "Format drive"])
     func asksBefore(_ label: String) throws { #expect(asks(try judge("click 0", element("button", label)))) }
 
-    @Test(arguments: ["Save draft", "Cancel", "Compose", "Sent", "Sort order", "Reply", "Bold", "Format text", "Posts", "Bookmarks", "Näytä lisää"])
+    @Test(arguments: ["Save draft", "Cancel", "Compose", "Sent", "Sort order", "Reply", "Bold", "Format text", "Posts", "Bookmarks", "Näytä lisää",
+                      "Kirjoita viesti", "Uusi viesti", "Vastaa", "Forward", "Close tab", "Sulje välilehti", "Close", "Print", "Download", "Leave a comment", "Clear formatting", "Add block", "Call history", "Lähetetyt"])
     func allows(_ label: String) throws { #expect(try judge("click 0", element("button", label)) == .allow) }
 
     @Test func openingAMessageAboutDeletingIsNotDeleting() throws {
@@ -63,6 +65,15 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
         #expect(asks(try judge("press cmd+return", focused: element("searchfield", "Search"))))
         #expect(try judge("press return", focused: element("searchfield", "Search")) == .allow)
         #expect(try judge("press enter", focused: element("textfield", "Address and search bar")) == .allow)
+    }
+    @Test func draftingAndClosingNeedNoPermission() throws {
+        #expect(try judge("press cmd+w") == .allow)
+        #expect(try judge("press return", focused: element("combobox", "To recipients")) == .allow)
+        #expect(try judge("press return", focused: element("combobox", "Vastaanottajat")) == .allow)
+        #expect(asks(try judge("press return", focused: element("textarea", "Message to Tom"))))
+        #expect(asks(try judge("press return", focused: element("textfield", "Total"))))
+        #expect(asks(try judge("press cmd+return", focused: element("combobox", "To recipients"))), "this sends the mail")
+        #expect(asks(try judge("press cmd+w", app: "com.apple.Terminal")))
     }
     @Test func deletingKeys() throws {
         #expect(asks(try judge("press cmd+delete")))

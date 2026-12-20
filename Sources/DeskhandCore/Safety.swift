@@ -15,16 +15,24 @@ public enum Safety {
         "send", "submit", "post", "publish", "tweet", "share", "pay", "buy", "purchase", "place order", "order now", "checkout", "check out", "donate",
         "subscribe", "unsubscribe", "transfer", "withdraw", "confirm", "delete", "remove", "erase", "trash", "bin", "discard", "don.?t save", "empty",
         "reset", "restore", "overwrite", "replace", "replace all", "uninstall", "install", "allow", "grant", "authori[sz]e", "approve", "accept", "agree",
-        "sign out", "log out", "sign and", "invite", "book now", "reserve", "apply now", "merge", "deploy", "revoke", "terminate", "destroy", "nuke", "wipe", "close account", "cancel subscription", "cancel plan", "cancel membership", "go live", "shut down", "restart", "report spam",
-        "lähetä", "poista", "maksa", "osta", "tilaa", "julkaise", "vahvista", "hyväksy", "jaa",
-        "skicka", "ta bort", "radera", "betala", "köp", "publicera", "godkänn",
-        "senden", "löschen", "kaufen", "bezahlen", "bestellen", "veröffentlichen", "bestätigen",
+        "sign out", "log out", "sign and", "invite", "book now", "reserve", "apply now", "merge", "deploy", "revoke", "terminate", "destroy", "nuke", "wipe", "close account", "cancel (my )?(subscription|plan|membership|booking|order|reservation|appointment)", "go live", "shut down", "restart", "report spam",
+        "deactivate", "close (my )?account", "close sale", "turn off account", "factory", "hand in", "turn in", "wire", "broadcast", "announce", "notify", "finali[sz]e", "complete (order|purchase|payment)", "release payment", "push to production", "place bid", "rsvp", "sign (document|contract)",
+        "leave (channel|group|team|workspace|server|organi[sz]ation)", "book (a |the )?(table|room|flight|ticket|tickets|appointment|hotel|for)", "upgrade", "free trial", "start subscription", "renew", "refund",
+        "clear (all|data|history|everything|browsing data)", "unfriend", "block (user|contact|sender|caller)", "force push", "drop (table|database)", "format (disk|drive)", "end meeting", "end call for all",
+        "lähetä", "ajoita lähetys", "poista", "tyhjennä", "hylkää (luonnos|muutokset)", "älä tallenna", "maksa", "osta", "tilaa", "siirrä rahaa", "viimeistele", "julkaise", "vahvista", "hyväksy", "jaa",
+        "allekirjoita", "palauta tehtävä", "kirjaudu ulos", "sulje tili", "irtisano", "peru (tilaus|varaus|jäsenyys)", "(tee|jätä) tilaus", "poistu (ryhmästä|kanavalta)", "estä käyttäjä", "asenna",
+        "skicka", "ta bort", "radera", "töm", "betala", "köp", "publicera", "godkänn", "logga ut", "send nå", "sende nå", "slet", "slett", "tøm", "betal", "kjøp", "køb",
+        "senden", "absenden", "löschen", "leeren", "kündigen", "abmelden", "kaufen", "bezahlen", "bestellen", "veröffentlichen", "bestätigen",
         "envoyer", "supprimer", "payer", "acheter", "commander", "publier", "confirmer",
-        "enviar", "eliminar", "borrar", "pagar", "comprar", "publicar", "confirmar", "invia", "elimina", "paga", "acquista",
+        "enviar", "eliminar", "borrar", "pagar", "comprar", "publicar", "confirmar", "invia", "elimina", "paga", "acquista", "verstuur", "verzenden", "verwijderen", "betalen", "kopen",
     ].joined(separator: "|") + ")\\b", options: .caseInsensitive)
 
     /// Words that are only risky as the whole label: "Order" buys something, "Sort order" does not.
-    static let riskyAlone: Set<String> = ["order", "book", "sign", "block", "report", "apply", "erase…", "format", "ok to delete", "varaa", "boka", "buchen"]
+    static let riskyAlone: Set<String> = ["order", "book", "sign", "block", "report", "apply", "erase…", "format", "ok to delete", "varaa", "boka", "buchen",
+                                          "call", "call now", "start call", "soita", "soita nyt", "leave", "leave page", "leave site", "poistu"]
+
+    /// Return here turns what was typed into a name.
+    static let addressees = try! NSRegularExpression(pattern: "^(to|cc|bcc)\\b|recipient|vastaanottaj|mottagare|empfänger|destinatai?r", options: .caseInsensitive)
 
     /// Return in one of these is a search, not a message.
     static let searchLike = try! NSRegularExpression(pattern: "search|address|url|find|filter|go to|location|look up|haku|sök|suche|recherche|buscar", options: .caseInsensitive)
@@ -80,11 +88,10 @@ public enum Safety {
             guard let k = KeyCombo(s) else { break }
             let inText = focused?.isText ?? false
             if k.key == "return" {
-                let search = focused.map { $0.kind == "searchfield" || matches(searchLike, $0.name) } ?? false
+                let search = focused.map { $0.kind == "searchfield" || matches(searchLike, $0.name) || ["textfield", "combobox"].contains($0.kind) && matches(addressees, $0.name) } ?? false
                 if !search || k.flags.contains(.maskCommand) { reason = "press \(s)" + (focused.map { " in \($0.label)" } ?? "") + ", which may send or confirm something" }
             }
             if ["delete", "forwarddelete"].contains(k.key), !inText || k.flags.contains(.maskCommand) { reason = "press \(s), which may delete something" }
-            if k.flags.contains(.maskCommand), ["q", "w"].contains(k.key) { reason = "press \(s), which closes things" }
         case .open(let what):
             // A page that tricks the planner could try to smuggle data out in a long address.
             if what.contains("://"), let u = Hands.webURL(what), (u.query?.count ?? 0) + (u.fragment?.count ?? 0) > 120 { reason = "open a long web address on \(u.host ?? "?")" }
