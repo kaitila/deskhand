@@ -67,7 +67,7 @@ func talk(_ file: String?) async {
     let c = Conductor(hands: Hands(allowForeground: !background), checker: checker, options: options) { try ClaudePlanner(model: model, effort: effort, useAPIKey: apiKey) }
     c.stage = stage
     let fixed = target()
-    c.whereabouts = { (fixed ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, nil) }
+    c.whereabouts = { (fixed ?? Desk.lookingAt, nil) }
     c.warmUp()
     let kill = KillSwitch { DispatchQueue.main.async { c.stopEverything() } }
     _ = await checker?.waitUntilReady(seconds: 8)
@@ -148,7 +148,7 @@ Task {
     case "read":
         needAccessibility()
         guard let pid = target() else { quit("say which app: deskhand read --app Notes") }
-        guard let s = ScreenReader.read(pid: pid) else { quit("\(appName!) has no window on this desktop. If it is on another desktop or minimised, bring it here first.") }
+        guard let s = ScreenReader.read(pid: pid) else { quit("\(appName!) has no window that can be read. If it is minimised, open it first.") }
         print(s.render())
         print("\n\(s.elements.count) controls in \(s.milliseconds) ms")
         exit(0)
@@ -179,6 +179,8 @@ Task {
             try await ear.start(playing: URL(fileURLWithPath: args[1]))
             exit(0)
         } catch { quit("\(error)") }
+    case let word? where args.count == 1 && word.range(of: "^[a-z]+$", options: .regularExpression) != nil && Shortcuts.match(word) == nil:
+        quit("\"\(word)\" is not a command. If it is something to do, say it in a few words: deskhand \"\(word) the window\"\n\n\(usage)")
     default:
         needAccessibility()
         exit(await execute(args.joined(separator: " "), planner: { try ClaudePlanner(model: model, effort: effort, useAPIKey: apiKey) }))

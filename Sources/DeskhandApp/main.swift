@@ -50,12 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         conductor.onSleep = { [weak self] in self?.sleep() }
         conductor.revive = { [weak self] in self?.checker = try? Checker(); return self?.checker }
         conductor.whereabouts = {
-            let front = NSWorkspace.shared.frontmostApplication, p = NSEvent.mouseLocation
-            return (front?.processIdentifier == getpid() ? nil : front?.processIdentifier, CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y))
+            let p = NSEvent.mouseLocation
+            return (Desk.lookingAt, CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y))
         }
         #if DEBUG
         if Rehearsal.start(self) { return }
         #endif
+        // Two copies would both answer, and an old one still has its bar.
+        for other in Bundle.main.bundleIdentifier.map(NSRunningApplication.runningApplications(withBundleIdentifier:)) ?? [] where other != .current { other.terminate() }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu(); menu.delegate = self
         status.menu = menu
@@ -143,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
             approval.show(ApprovalView(question: "May I \(action.replacingOccurrences(of: "click button ", with: "press ").replacingOccurrences(of: "click menuitem ", with: "choose "))?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
         } else { approval.orderOut(nil) }
         overlay.hud.holdReply = if case .asking = mood { true } else { false }
-        if case .asking(let q) = mood { overlay.hud.say(q, important: true); if micOff != nil, !typing.isVisible { type() } }
+        if case .asking(let q) = mood { overlay.hud.say(micOff == nil ? q : q + " Press ⌃⌥T to answer.", important: true) }
     }
     private func setTone() {
         overlay.tone = switch shownMood {

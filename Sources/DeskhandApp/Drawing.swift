@@ -83,7 +83,8 @@ final class Blob {
 @MainActor
 final class AgentCursor {
     let layer = CALayer()
-    var waiting = false { didSet { if waiting != oldValue { tint() } } }
+    /// It has asked something. The last thing it did is no longer what it is doing.
+    var waiting = false { didSet { if waiting != oldValue { tint(); say(waiting ? "waiting for you" : "") } } }
     private let arrow = CAShapeLayer(), pill = CALayer(), text = CATextLayer(), ring = CAShapeLayer()
     private static let violet = CGColor(srgbRed: 0.46, green: 0.26, blue: 0.98, alpha: 1), orange = CGColor(srgbRed: 0.96, green: 0.46, blue: 0.08, alpha: 1)
 

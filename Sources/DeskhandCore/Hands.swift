@@ -19,7 +19,7 @@ public final class Hands {
     func resolve(_ id: Int, in snap: Snapshot) throws -> Element {
         guard let e = snap.element(id) else { throw HandError("there is no element [\(id)]") }
         guard let now = AX.window(of: snap.pid) else { throw HandError("the window is gone") }
-        if !CFEqual(now, snap.window) { throw HandError("a different window is in front now") }
+        if !Desk.same(now, snap.window) { throw HandError("a different window is in front now") }
         if !snap.hasSheet, AX.elements(now, kAXChildrenAttribute).contains(where: { AX.string($0, kAXRoleAttribute) == "AXSheet" }) {
             throw HandError("a dialog opened")
         }
@@ -323,12 +323,16 @@ public final class Hands {
 
     func bringForward(_ pid: pid_t) throws {
         guard let app = NSRunningApplication(processIdentifier: pid) else { throw HandError("the app has quit") }
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return }
+        let window = AX.window(of: pid), away = window.map { !Desk.isVisible(pid, $0) } ?? false
+        func isHere() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && (window == nil || Desk.isVisible(pid, window)) }
+        if isHere() { return }
         guard allowForeground else { throw HandError("this needs the app in front, and background-only mode is on") }
+        // Raising the window is what makes macOS go to its desktop.
+        if let window { _ = AX.perform(window, kAXRaiseAction) }
         AX.set(AX.app(pid), kAXFrontmostAttribute, kCFBooleanTrue)
         app.activate()
-        for _ in 0..<40 {
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { usleep(40000); return }
+        for _ in 0..<(away ? 120 : 40) {
+            if isHere() { usleep(away ? 300_000 : 40000); return }
             usleep(20000)
         }
         throw HandError("could not bring the app to the front")
@@ -395,6 +399,6 @@ public final class Hands {
             if AX.window(of: app.processIdentifier) != nil { return app.processIdentifier }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw HandError("\(app.localizedName ?? what) opened, but has no window on this desktop")
+        throw HandError("\(app.localizedName ?? what) opened, but shows no window")
     }
 }

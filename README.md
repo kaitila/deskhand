@@ -84,7 +84,8 @@ Limits to know about:
 
 ## Known gaps
 
-- It only sees windows on the current desktop.
+- It can work in windows on your other desktops, and goes there when you ask it to open or show something. Finding them uses two undocumented macOS functions. If Apple removes them, only the desktop you are on will work.
+- Minimised windows have to be opened first.
 - Apps that draw their own controls are slower, because it has to look at a picture.
 - It answers in text, not speech.
 - Turning your pointer into the blob uses an undocumented macOS switch. If Apple removes it, you will see both the arrow and the blob. The menu bar icon can turn this off.

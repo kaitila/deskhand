@@ -296,7 +296,11 @@ public final class Agent: @unchecked Sendable {
         let description = Safety.describe(line.command, element)
         if verdict == .allow, let p = await secondOpinion(line.command, element), p > 0.5 { verdict = .ask(description) }
         if case .refuse = verdict {} else if !options.dryRun, line.command.acts {
-            await ui?.aim(element.flatMap { AX.frame($0.ref) ?? $0.frame } ?? menuFrame(line.command, t.pid), Safety.brief(line.command, element))
+            // The cursor can only fly to what the user can see. Work on another desktop is just named.
+            let seen = t.snap.map { Desk.isVisible($0.pid, $0.window) } ?? true, label = Safety.brief(line.command, element)
+            let spot = seen ? element.flatMap { AX.frame($0.ref) ?? $0.frame } ?? menuFrame(line.command, t.pid) : nil
+            if case .show = line.command, !seen, let pid = t.pid { try hands.bringForward(pid) }
+            await ui?.aim(spot, seen || label.isEmpty ? label : "\(label) in \(app?.localizedName ?? "another app")")
         }
         switch verdict {
         case .refuse(let why):

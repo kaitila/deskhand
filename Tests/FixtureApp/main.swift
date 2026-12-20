@@ -62,7 +62,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTex
 /// macOS hides a background app's windows from accessibility when the user is on another desktop.
 /// Reporting the window ourselves lets the tests run without taking over the screen.
 final class QuietApplication: NSApplication {
-    override func accessibilityFocusedWindow() -> Any? { fixture.window }
+    override func accessibilityFocusedWindow() -> Any? { CommandLine.arguments.contains("--plain") ? super.accessibilityFocusedWindow() : fixture.window }
 }
 let app = QuietApplication.shared
 let fixture = Fixture()
