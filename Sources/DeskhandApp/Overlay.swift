@@ -100,10 +100,14 @@ final class Overlay: NSObject {
         guard showing else { return }
         flight?.done?.resume(); flight = nil; goingHome = false
         cursor.say(label)
-        let from = cursorAt ?? pointer()
-        if cursorAt == nil { cursor.appear() }
+        let from = cursorAt ?? pointer(), first = cursorAt == nil
+        if first { cursor.appear() }
         cursorAt = from
-        guard let rect, rect.width > 0 else { cursor.press(); return }
+        guard let rect, rect.width > 0 else {
+            // Nothing to point at. Stand on the far side of the blob from the bubbles, so the label covers neither.
+            if first { cursorAt = CGPoint(x: from.x + 8, y: from.y + (hud.below ? 62 : -34)) }
+            cursor.press(); return
+        }
         let r = flip(rect)
         // Text and rows are long; aim near the start, where a person would click.
         let to = CGPoint(x: r.minX + min(r.width / 2, 60), y: r.midY), far = hypot(to.x - from.x, to.y - from.y)
