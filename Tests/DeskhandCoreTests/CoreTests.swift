@@ -433,6 +433,17 @@ private final class Puppet: Planner, @unchecked Sendable {
         p.say(#"done "Signed""#)
         await until("idle") { !c.isWorking }
     }
+    @Test func saysWhenItMayNotUseAppsInsteadOfTrying() async {
+        c.obstacle = { "Allow me first" }
+        await c.heard(Utterance("Open Gmail"))
+        await until("told") { board.bubbles.contains("Allow me first") }
+        #expect(p.heard.isEmpty && c.jobs.map(\.state) == [.failed] && !c.isWorking)
+        c.obstacle = { nil }
+        await c.heard(Utterance("Write to Sam"))
+        await until("planned") { p.heard.count == 1 }
+        c.stopEverything()
+        await until("idle") { !c.isWorking }
+    }
     @Test func stopListeningTurnsOff() async {
         var off = false
         c.onSleep = { off = true }

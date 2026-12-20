@@ -46,6 +46,8 @@ public final class Conductor: AgentUI {
     private func tell() { let quiet = mood == .working && current?.sure == false; stage?.changed(jobs.filter(\.sure), quiet ? .idle : mood) }
     public weak var stage: Stage?
     /// Where the user is, when they are not following up on something.
+    /// Says why nothing can be done just now, such as a missing permission. Asked before every task.
+    public var obstacle: () -> String? = { nil }
     public var whereabouts: () -> (app: pid_t?, pointer: CGPoint?) = { (nil, nil) }
     /// When we were last of use. Talk that turned out not to be for us does not count.
     public private(set) var lastActivity = Date.distantPast
@@ -237,8 +239,9 @@ public final class Conductor: AgentUI {
         runner = Task {
             while let i = jobs.firstIndex(where: { $0.state == .waiting }) {
                 jobs[i].state = .doing; jobs[i].mentioned = true
-                mood = pausedByUser ? .paused : .working
                 let job = jobs[i]
+                if let why = obstacle() { finish(job.id, .failed); stage?.bubble(why, important: true); continue }
+                mood = pausedByUser ? .paused : .working
                 if !marks.isEmpty { clearMarks() }
                 let target = job.follows ? agent.place ?? job.target : job.target
                 var context = ""

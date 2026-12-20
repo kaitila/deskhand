@@ -1,12 +1,11 @@
 #!/bin/bash
-# Builds dist/Deskhand.app.
-# macOS ties permissions to the signature. Without a certificate every rebuild looks like a new app and needs
-# its permissions again. To avoid that, make a code signing certificate once in Keychain Access
-# (Certificate Assistant > Create a Certificate, type Code Signing) and run: DESKHAND_SIGN="its name" scripts/build-app.sh
+# Builds dist/Deskhand.app, or Deskhand.app in the folder given.
+# macOS ties permissions to the signature. Without a key every rebuild looks like a new app and needs its permissions
+# again. Run scripts/signing-key.sh once to avoid that, or set DESKHAND_SIGN to the name of your own certificate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product DeskhandApp
-bin=$(swift build -c release --show-bin-path); app=dist/Deskhand.app
+bin=$(swift build -c release --show-bin-path); app="${1:-dist}/Deskhand.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/DeskhandApp" "$app/Contents/MacOS/Deskhand"
 cp Sources/DeskhandCore/Resources/checker.py "$app/Contents/Resources/"
@@ -25,5 +24,12 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>NSSpeechRecognitionUsageDescription</key><string>Deskhand turns what you say into text on this Mac.</string>
 </dict></plist>
 P
-codesign --force --sign "${DESKHAND_SIGN:--}" "$app"
+keys="${DESKHAND_KEYS:-$HOME/Library/Application Support/Deskhand/signing}"
+if [ -z "${DESKHAND_SIGN:-}" ] && [ -e "$keys/key.keychain-db" ]; then
+  security unlock-keychain -p "$(cat "$keys/pass")" "$keys/key.keychain-db"
+  codesign --force --keychain "$keys/key.keychain-db" --sign "$(cat "$keys/id")" "$app"
+  security lock-keychain "$keys/key.keychain-db"
+else
+  codesign --force --sign "${DESKHAND_SIGN:--}" "$app"
+fi
 codesign --verify --strict "$app" && echo "Built $app"

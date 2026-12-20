@@ -89,7 +89,7 @@ Limits to know about:
 - Apps that draw their own controls are slower, because it has to look at a picture.
 - It answers in text, not speech.
 - Turning your pointer into the blob uses an undocumented macOS switch. If Apple removes it, you will see both the arrow and the blob. The menu bar icon can turn this off.
-- Rebuilding the app makes macOS ask for permissions again, unless you sign it with your own certificate. `scripts/build-app.sh` explains how.
+- Rebuilding the app makes macOS ask for permissions again, unless you run `scripts/signing-key.sh` once first.
 
 ## The command line
 

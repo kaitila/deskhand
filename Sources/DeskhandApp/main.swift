@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
             let p = NSEvent.mouseLocation
             return (Desk.lookingAt, CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - p.y))
         }
+        conductor.obstacle = { [weak self] in AXIsProcessTrusted() ? nil : { self?.askForAccess(); return Self.noAccess }() }
         #if DEBUG
         if Rehearsal.start(self) { return }
         #endif
@@ -72,9 +73,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         // A locked Mac must not take orders from whoever is standing next to it.
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.lockedWhileOn = self?.overlay.isOn ?? false; self?.sleep() } }
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if self?.lockedWhileOn == true { self?.wake() } } }
+        #if DEBUG
+        if CommandLine.arguments.contains("--asleep") { return }
+        #endif
         wake()
     }
     private var lockedWhileOn = false
+
+    /// Opening an app that is already running only brings the old copy forward. If it has been rebuilt since, start the new one, which then quits this one.
+    private let built = AppDelegate.stamp()
+    private static func stamp() -> Date? { Bundle.main.executablePath.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date } }
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        if let now = Self.stamp(), now != built, !conductor.isWorking {
+            let c = NSWorkspace.OpenConfiguration(); c.createsNewApplicationInstance = true; c.arguments = Array(CommandLine.arguments.dropFirst())
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c)
+        } else if !overlay.isOn { toggle() }
+        return false
+    }
+
+    // MARK: Permission
+
+    private static let noAccess = "I can't see or use any app until you allow it: System Settings > Privacy & Security > Accessibility. If Deskhand is already on there, turn it off and on again."
+    private var granted: Timer?
+    /// macOS shows its own prompt once. After that we wait quietly until it is allowed, so nothing has to be restarted.
+    private func askForAccess() {
+        guard granted == nil else { return }
+        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        granted = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard AXIsProcessTrusted() else { return }
+                t.invalidate()
+                guard let self else { return }
+                self.granted = nil
+                self.listenForEscape()
+                if self.overlay.isOn { self.overlay.hud.say("Thanks, I can use your apps now.", important: true) }
+            }
+        }
+    }
+    private func listenForEscape() {
+        if kill == nil { kill = KillSwitch { [weak self] in DispatchQueue.main.async { self?.conductor.stopEverything() } } }
+    }
     func applicationWillTerminate(_: Notification) { overlay.off(); conductor.close(); checker?.stop() }
 
     // MARK: On and off
@@ -87,11 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         guard !overlay.isOn, !Screen.isLocked else { return }
         woke = Date(); unload?.cancel()
         overlay.on(); drawIcon()
-        if !AXIsProcessTrusted() {
-            AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-            overlay.hud.say("Turn on Deskhand in System Settings > Privacy & Security > Accessibility, then press ⌃⌥Space twice.", important: true)
-        }
-        if kill == nil { kill = KillSwitch { [weak self] in DispatchQueue.main.async { self?.conductor.stopEverything() } } }
+        if !AXIsProcessTrusted() { askForAccess(); overlay.hud.say(Self.noAccess, important: true) } else { listenForEscape() }
         if checker == nil { checker = try? Checker(); conductor.use(checker) }
         conductor.warmUp()
         listen(to: recording)

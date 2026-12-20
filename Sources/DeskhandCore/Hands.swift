@@ -399,6 +399,7 @@ public final class Hands {
             if AX.window(of: app.processIdentifier) != nil { return app.processIdentifier }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw HandError("\(app.localizedName ?? what) opened, but shows no window")
+        // A window the user can see but we cannot is a different problem from no window.
+        throw HandError("\(app.localizedName ?? what) " + (Desk.isVisible(app.processIdentifier) ? "is open, but macOS does not let Deskhand read its window" : "opened, but shows no window"))
     }
 }
