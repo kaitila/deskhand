@@ -57,7 +57,7 @@ public final class Ear: @unchecked Sendable {
     /// Words likely to come up: app names, people, and what is on screen. This is what makes names come out right.
     public func expect(_ words: [String]) {
         var seen = Set<String>()
-        let all = (Self.commonWords + words).filter { $0.count > 2 && $0.count < 50 && seen.insert($0.lowercased()).inserted }.prefix(300)
+        let all = (Self.commonWords + Vocabulary.terms + words).filter { $0.count > 2 && $0.count < 50 && seen.insert($0.lowercased()).inserted }.prefix(300)
         queue.async {
             guard Array(all) != self.vocabulary else { return }
             self.vocabulary = Array(all)
@@ -66,7 +66,7 @@ public final class Ear: @unchecked Sendable {
     }
     private func applyVocabulary() {
         let context = AnalysisContext()
-        context.contextualStrings[.general] = vocabulary.isEmpty ? Self.commonWords : vocabulary
+        context.contextualStrings[.general] = vocabulary.isEmpty ? Self.commonWords + Vocabulary.terms : vocabulary
         Task { [analyzer] in try? await analyzer?.setContext(context) }
     }
 

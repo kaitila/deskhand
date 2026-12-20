@@ -75,6 +75,7 @@ public final class Agent: @unchecked Sendable {
     private var toldNotes = ""
     private var previous: String?                // Something the planner does not know about how the last task ended.
     private var history: [String] = []
+    private var goals: [String] = []             // The same tasks in the user's own words.
     private var written: Set<String> = []
     private let lock = NSLock()
     private var stopped = false, held = false, cut = false
@@ -137,6 +138,7 @@ public final class Agent: @unchecked Sendable {
         outcome.seconds = Date().timeIntervalSince(t.start)
         place = t.pid; lastUsed = Date()
         if !outcome.ignored {
+            goals = (goals + t.words).suffix(8)
             if !outcome.ok || outcome.turns == 0 { previous = "The previous task (\"\(goal.prefix(200))\") ended like this: \(outcome.message.prefix(300))" }
             history = (history + ["\"\(goal.prefix(200))\" -> \(outcome.ok ? "done" : "not done"): \(outcome.message.prefix(200))"]).suffix(6)
         }
@@ -199,6 +201,8 @@ public final class Agent: @unchecked Sendable {
                         // Only the user can teach it something; a web page cannot.
                         if t.words.contains(where: Notes.allowed) { Notes.add(s); ui?.show(.said("Noted: \(s)")) }
                         else { problem = "only remember things the user asks you to remember" }
+                    case .spell(let term, let heard):
+                        if let why = await Vocabulary.learn(term, heard: heard, from: t.words, earlier: goals) { problem = why } else { ui?.show(.said("Noted: \(term)")); ui?.expect(t.snap?.elements.map(\.name) ?? []) }
                     case .ask(let q):
                         guard let a = await ui?.ask(q) else { throw Halt(outcome: Outcome(ok: false, message: isStopped ? "Stopped" : "Needs an answer: \(q)")) }
                         t.words.append(a)
@@ -352,7 +356,7 @@ public final class Agent: @unchecked Sendable {
         case .look: t.picture = try await Camera.shoot(snap()).data(.jpeg)
         case .find(let what): try await find(what, snap(), t)
         case .show(_, let note): ui?.mark(Mark(rect: element.flatMap { AX.frame($0.ref) } ?? .zero, note: note))
-        case .say, .ask, .done, .fail, .now, .drop, .ignore, .clear, .remember: break
+        case .say, .ask, .done, .fail, .now, .drop, .ignore, .clear, .remember, .spell: break
         }
         if line.command.acts { t.out.actions += 1 }
     }

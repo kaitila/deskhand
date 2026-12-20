@@ -22,11 +22,27 @@ This is an early version. Watch it while it works.
 | "Hold on" … "carry on" | Pauses and resumes |
 | "Yes" or "no" | Answers when it asks before sending, paying or deleting |
 | "Remember that my team lead is Priya" | Writes it in `~/.config/deskhand/notes.txt`, which you can edit |
+| "No, the name is spelled K, A, I, T, I, L, A" | Corrects it, and remembers the spelling |
 | "Stop listening" | Turns it off |
 
 Keys: **⌃⌥Space** turns it on and off, **⌃⌥T** lets you type instead, and **Esc twice** stops everything in any app.
 
 The blob's colour says what is going on: blue is listening, violet is working, orange needs an answer, grey is paused.
+
+## Names and terms
+
+Speech recognition does not know your colleagues' names. Keep the right spellings in `~/.config/deskhand/words.txt` (menu bar icon > Names and Terms…), one per line:
+
+```
+Siobhan
+Kaitila: kaitala, Kate?
+```
+
+After the colon comes what it tends to hear instead. "kaitala" is always replaced. "Kate?" may also be a real Kate, so Claude decides each time. Changes count from the next sentence.
+
+You can also teach it by voice: spell the name out, and it corrects what it wrote and adds the line itself. If it has to write a name it cannot make out, it asks, and you can type the answer with ⌃⌥T. It only saves spellings that came from you, never from something on screen.
+
+This happens after recognition. Apple's recogniser gets the list too, but seldom takes the hint: on 12 test sentences with unusual names it helped once. So a name can still be lost altogether: "Kaitila will call" was once heard as "I will call", and nothing can be put right there.
 
 ## Set up
 
@@ -51,7 +67,7 @@ Without the local model it still works, but then everything it hears goes to Cla
 ## What leaves your Mac
 
 - **Sound never does.** Apple's on-device recogniser turns speech into text.
-- **Words meant for Deskhand go to Claude**, with the text of the window it works in, and a screenshot if Claude asks for one. Do not use it on windows you would not paste into Claude.
+- **Words meant for Deskhand go to Claude**, with your notes, your list of names and terms, and the text of the window it works in, and a screenshot if Claude asks for one. Do not use it on windows you would not paste into Claude.
 - **Other talk in the room is meant to stay here**, but the filter is not perfect. On 30 everyday sentences it had never seen, it held back 26 while idle and 24 while working. The rest reach Claude as text, which ignores them. Say "stop listening" before a private conversation.
 
 It switches itself off after ten quiet minutes, and whenever the screen locks.

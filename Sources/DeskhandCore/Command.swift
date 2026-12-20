@@ -26,6 +26,7 @@ public enum Command: Equatable {
     case drop(Int)           // A waiting task is cancelled, or was never meant for us.
     case ignore              // The whole task was not meant for us.
     case remember(String)
+    case spell(String, heard: String) // How a name or term is written, and what speech recognition made of it.
 
     /// True when the command changes something on screen.
     var acts: Bool {
@@ -123,6 +124,10 @@ public enum CommandParser {
         case "drop": command = .drop(try id(rest))
         case "ignore": command = .ignore
         case "remember": command = .remember(try required(text(rest)))
+        case "spell":
+            guard let d = "[\(Self.comma(rest))]".replacingOccurrences(of: ",]", with: "]").data(using: .utf8), let w = try? JSONSerialization.jsonObject(with: d) as? [String], (1...2).contains(w.count), !w[0].isEmpty
+            else { throw bad("expected the right spelling, and then what was heard, both in quotes") }
+            command = .spell(w[0], heard: w.count > 1 ? w[1] : "")
         default: throw bad("unknown command")
         }
         return ParsedLine(command: command, flagged: flagged)

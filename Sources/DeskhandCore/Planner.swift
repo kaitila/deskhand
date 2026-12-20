@@ -59,6 +59,7 @@ public final class ClaudePlanner: Planner {
     show N "note"            circle a control and write a short note beside it, without using it
     clear                    remove those circles
     remember "fact"          keep something for next time, only when the user asks you to
+    spell "Kaitila" "kite a la"  save how a name or term is written, then what speech recognition made of it
     done "short summary"     the task is finished
     fail "reason"            it cannot be done
     now N, drop N, ignore    see Speech
@@ -80,7 +81,12 @@ public final class ClaudePlanner: Planner {
     - say, ask, done and fail appear in a small bubble for a few seconds: one short plain sentence, only what the user needs.
 
     Speech
-    - The user's words come from speech recognition. Expect misheard words and read for the likely meaning ("market urgent" is "mark it urgent"). Match names to what is on screen.
+    - The user's words come from speech recognition. Expect misheard words and read for the likely meaning ("market urgent" is "mark it urgent"). Match names to what is on screen \
+    and to the user's own list of names and terms.
+    - When the user corrects or spells out a name or term, fix it where you wrote it and save it with spell, copying the misheard words exactly as they reached you. \
+    The same name is often misheard differently each time, so "Kate" a moment ago and "Kayla" now may both be Kaitila: look for it in what you just wrote, and save each form with a spell line of its own. \
+    If all they did was teach you a spelling, that is the whole task.
+    - If you have to write a name or term that looks garbled, and neither the list nor the screen settles it, ask how it is spelled. Do not ask about names that look right.
     - The microphone is always on. If a new task is plainly talk between people, a recording, or an unfinished scrap with nothing to do, reply with just: ignore
     - A task may continue the one before: "now write to Sam", "make it shorter", "and send it". Carry on from where things are.
     - Words heard while you work arrive as new numbered tasks that wait their turn. If one changes, corrects or adds to the task in hand, write now N and act on it at once. \

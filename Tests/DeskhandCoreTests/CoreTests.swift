@@ -21,10 +21,11 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
         (#"menu "File > Save As…""#, .menu(["File", "Save As…"])), ("open Notes", .open("Notes")), (#"open "Visual Studio Code""#, .open("Visual Studio Code")),
         (#"edit 3 "a \"b\" c" "d, e""#, .edit(3, "a \"b\" c", "d, e")), (#"edit 3 "x" """#, .edit(3, "x", "")), (#"select 2 "Title""#, .select(2, "Title")),
         (#"show 4 "Press here""#, .show(4, "Press here")), ("now 7", .now(7)), ("drop 7", .drop(7)), ("ignore", .ignore), ("clear", .clear), (#"remember "Sam is my boss""#, .remember("Sam is my boss")),
+        (#"spell "Kaitila" "kite a la""#, .spell("Kaitila", heard: "kite a la")), (#"spell "Kaitila""#, .spell("Kaitila", heard: "")),
         ("wait 99999", .wait(5000)), ("done", .done("")), (#"fail "no""#, .fail("no")),
     ]) func reads(_ text: String, _ want: Command) throws { #expect(try CommandParser.parse(text)?.command == want) }
 
-    @Test(arguments: ["rm -rf /", "click", "click x", "click -1", "type 4 hello", "type \"x\"", "type 4 \"open", "menu \"File\"", "scroll sideways", "I will click 3", "open", "edit 3 \"a\"", "edit 3 \"\" \"b\"", "edit 3 a b", "now"])
+    @Test(arguments: ["rm -rf /", "click", "click x", "click -1", "type 4 hello", "type \"x\"", "type 4 \"open", "menu \"File\"", "scroll sideways", "I will click 3", "open", "edit 3 \"a\"", "edit 3 \"\" \"b\"", "edit 3 a b", "now", "spell", "spell \"\" \"x\"", "spell a b"])
     func rejects(_ text: String) { #expect(throws: ParseError.self) { try CommandParser.parse(text) } }
 
     @Test func skipsBlanksAndFences() throws {
@@ -468,6 +469,25 @@ private final class Puppet: Planner, @unchecked Sendable {
         p.say(#"done "Signed""#)
         await until("idle") { !c.isWorking }
     }
+    @Test func aNameIsPutRightInWhatTheUserSays() async {
+        let old = Vocabulary.file
+        Vocabulary.file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/words.txt")
+        defer { try? FileManager.default.removeItem(at: Vocabulary.file.deletingLastPathComponent()); Vocabulary.file = old }
+        await c.heard(Utterance("Write to kaitala"))
+        await until("planned") { p.heard.count == 1 }
+        p.say(#"ask "How is kaitala spelled?""#)
+        await until("asked") { c.mood == .asking("How is kaitala spelled?") }
+        await c.heard(Utterance("KAITILA"))
+        await until("told") { p.heard.count == 2 }
+        p.say(#"spell "Kaitila" "kaitala""#, #"done "Written""#)
+        await until("idle") { !c.isWorking }
+        #expect(board.bubbles.contains("Noted: Kaitila"))
+        await c.heard(Utterance("Call kaitala"))
+        await until("planned again") { p.heard.count == 3 }
+        #expect(p.heard[2].contains("New task from the user: Call Kaitila"))
+        c.stopEverything()
+        await until("idle") { !c.isWorking }
+    }
     @Test func saysWhenItMayNotUseAppsInsteadOfTrying() async {
         c.obstacle = { "Allow me first" }
         await c.heard(Utterance("Open Gmail"))
@@ -486,3 +506,53 @@ private final class Puppet: Planner, @unchecked Sendable {
         #expect(off && c.jobs.isEmpty)
     }
 }
+
+/// Inside Talking, so that they take turns with the words file.
+extension Talking { @Suite struct Spellings {
+    private func with(_ text: String, _ f: () async throws -> Void) async rethrows {
+        let old = Vocabulary.file
+        Vocabulary.file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/words.txt")
+        defer { try? FileManager.default.removeItem(at: Vocabulary.file.deletingLastPathComponent()); Vocabulary.file = old }
+        if !text.isEmpty { _ = Notes.append(text, to: Vocabulary.file) }
+        try await f()
+    }
+    @Test func putsMishearingsRight() async {
+        await with("# Not: this\nKaitila: kite a la, kaitala\nC++: see plus plus\nWave: kite\nSiobhan") {
+            #expect(Vocabulary.correct("Write to Kite  a la, then KAITALA's boss.") == "Write to Kaitila, then Kaitila's boss.")
+            #expect(Vocabulary.correct("kites and see plus plus, kite") == "kites and C++, Wave")
+            #expect(Vocabulary.correct("not this, Siobhan") == "not this, Siobhan")
+            #expect(Vocabulary.terms == ["Kaitila", "C++", "Wave", "Siobhan"])
+            #expect(Vocabulary.forPlanner.contains("Siobhan, Wave, C++, Kaitila"))
+        }
+        await with("") { #expect(Vocabulary.correct("as it was") == "as it was" && Vocabulary.forPlanner.isEmpty) }
+    }
+    @Test func theLatestLineWins() {
+        #expect(Vocabulary.parse("Kaitala: kite a la\nKaitila: kaitala") == [.init(term: "Kaitila", heard: ["kaitala"])])
+        #expect(Vocabulary.parse("Anna: ana\nOuti: ana\nanna") == [.init(term: "Outi", heard: ["ana"]), .init(term: "anna", heard: [])])
+        #expect(Vocabulary.parse("Kaitila: a\nKaitila: b") == [.init(term: "Kaitila", heard: ["a", "b"])])
+    }
+    @Test func learnsOnlyWhatTheUserSaid() async {
+        await with("") {
+            #expect(await Vocabulary.learn("Eve Corp", heard: "", from: ["read this page"]) != nil)
+            #expect(await Vocabulary.learn("Kaitila", heard: "kaitala", from: ["write to Kaitala", "K-A-I-T-I-L-A"]) == nil)
+            #expect(Vocabulary.correct("tell kaitala") == "tell Kaitila")
+            #expect(await Vocabulary.learn("Kaitila", heard: "Sam", from: ["it's Kaitila"]) == nil) // Never said "Sam".
+            #expect(Vocabulary.correct("tell Sam") == "tell Sam")
+        }
+    }
+    @Test func knowsASpellingLesson() {
+        for s in ["Kate is spelled, KAITILA", "It's spelled H, U, U, H, K, A", "spell it K-A-I"] { #expect(Vocabulary.isLesson(s), "\(s)") }
+        for s in ["She spelled it wrong again", "The NASA report", "It is spelled with a K"] { #expect(!Vocabulary.isLesson(s), "\(s)") }
+    }
+    @Test func neverReplacesEverydayWords() async {
+        await with("") {
+            for w in ["stop", "yes", "send it", "market", "mark it"] {
+                #expect(await Vocabulary.learn("Markit", heard: w, from: ["I said \(w), but it is spelled Markit"]) == nil)
+                #expect(Vocabulary.correct(w) == w)
+            }
+            #expect(Vocabulary.forPlanner.contains("Markit (may reach you as \"market\""))
+            #expect(await Vocabulary.learn("Kaitila", heard: "Kate", from: ["It is spelled KAITILA"], earlier: ["Write to Kate"]) == nil)
+            #expect(Vocabulary.correct("write to Kate") == "write to Kate" && Vocabulary.forPlanner.contains("Kaitila (may reach you as \"Kate\")"))
+        }
+    }
+} }

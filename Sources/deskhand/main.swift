@@ -171,7 +171,7 @@ Task {
             let ear = Ear(), start = Date()
             let at: @Sendable () -> String = { String(format: "%5.2f s  ", Date().timeIntervalSince(start)) }
             if verbose { ear.onPartial = { print(at() + "… " + $0) } }
-            ear.onUtterance = { print(at() + $0.text) }
+            ear.onUtterance = { print(at() + Vocabulary.correct($0.text)) }
             let checker = noChecker ? nil : try? Checker()
             _ = await checker?.waitUntilReady(seconds: 8)
             let c = await Conductor(hands: Hands(allowForeground: false), checker: checker) { try ClaudePlanner() }

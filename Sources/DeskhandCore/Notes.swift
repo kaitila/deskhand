@@ -11,6 +11,7 @@ public enum Notes {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return "Default email app: \(DefaultApp.mail?.name ?? "unknown"). Default browser: \(DefaultApp.browser?.name ?? "unknown").\n"
             + (t.isEmpty ? "" : "The user's own standing notes:\n\(t.prefix(4000))\n")
+            + Vocabulary.forPlanner
     }
 
     /// True when the user's own words ask for something to be remembered.
@@ -22,13 +23,14 @@ public enum Notes {
         for l in ["Write anything Deskhand should know, one thing per line. Lines starting with # are ignored. For example:",
                   "When I say email, open https://mail.google.com in Chrome.", "Sign my messages with my first name."] { add("# " + l) }
     }
-    public static func add(_ line: String) {
+    public static func add(_ line: String) { _ = append(ScreenReader.clean(line, 300), to: file) }
+    static func append(_ line: String, to file: URL) -> Bool {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
         // Adds to the end and never rewrites, whatever the file holds.
-        guard let h = try? FileHandle(forWritingTo: file), let end = try? h.seekToEnd() else { return }
+        guard let h = try? FileHandle(forWritingTo: file), let end = try? h.seekToEnd() else { return false }
         defer { try? h.close() }
-        let old = raw
-        try? h.write(contentsOf: Data(((end == 0 || old.hasSuffix("\n") ? "" : "\n") + ScreenReader.clean(line, 300) + "\n").utf8))
+        let old = (try? Data(contentsOf: file)) ?? Data()
+        return (try? h.write(contentsOf: Data(((end == 0 || old.last == 0x0A ? "" : "\n") + line + "\n").utf8))) != nil
     }
 }

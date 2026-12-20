@@ -151,7 +151,7 @@ public enum Safety {
         case .look: "take a screenshot of the window"
         case .wait(let ms): "wait \(ms) ms"
         case .show(_, let t): "point at \(what): \(t)"
-        case .say(let t), .ask(let t), .done(let t), .fail(let t), .remember(let t): t
+        case .say(let t), .ask(let t), .done(let t), .fail(let t), .remember(let t), .spell(let t, _): t
         case .clear: "clear the marks"
         case .now, .drop, .ignore: "sort out what was said"
         }

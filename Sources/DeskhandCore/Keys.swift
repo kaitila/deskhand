@@ -34,7 +34,15 @@ public struct KeyCombo: Equatable {
 
     /// Character to key code for the keyboard layout in use, so cmd+z is right on QWERTZ and AZERTY too.
     /// The keyboard API insists on the main thread.
-    static let layout: [String: CGKeyCode] = Thread.isMainThread ? readLayout() : DispatchQueue.main.sync { readLayout() }
+    /// No lock is held while waiting for it, or the main thread could end up waiting for us.
+    static var layout: [String: CGKeyCode] {
+        if let l = layoutLock.withLock({ layoutRead }) { return l }
+        let l = Thread.isMainThread ? readLayout() : DispatchQueue.main.sync { readLayout() }
+        layoutLock.withLock { layoutRead = l }
+        return l
+    }
+    private static let layoutLock = NSLock()
+    private static var layoutRead: [String: CGKeyCode]?
 
     private static func readLayout() -> [String: CGKeyCode] {
         var map: [String: CGKeyCode] = [:]

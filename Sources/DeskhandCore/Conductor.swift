@@ -106,7 +106,7 @@ public final class Conductor: AgentUI {
         latest = partial
         let count = partial.split(separator: " ").count
         if checker?.isReady != true || confirmation != nil || question != nil || Self.isControl(partial) || Shortcuts.match(partial) != nil { listening = true }
-        if listening { stage?.caption(partial); return }
+        if listening { stage?.caption(Vocabulary.correct(partial)); return }
         guard !weighing, count >= 2, count > weighed, count < 16 else { return }
         weighing = true; weighed = count
         let turn = utterance
@@ -114,7 +114,7 @@ public final class Conductor: AgentUI {
             let p = await checker?.isRequest(partial) ?? 1
             weighing = false
             guard turn == utterance else { return }
-            if p > -0.3 { listening = true; stage?.caption(latest) } else if latest != partial { caption(latest) }
+            if p > -0.3 { listening = true; stage?.caption(Vocabulary.correct(latest)) } else if latest != partial { caption(latest) }
         }
     }
 
@@ -158,7 +158,8 @@ public final class Conductor: AgentUI {
         await mine.value
     }
     private func consider(_ u: Utterance, _ plain: String) async {
-        let words = u.text
+        let words = Vocabulary.correct(u.text) // Yes, no and stop were settled before this, on what was really said.
+        if words != u.text { stage?.detail("put right: \(words)") }
         if let c = confirmation, u.began > c.shown {
             if await isForUs(words, strict: true), confirmation?.id == c.id { lastActivity = Date(); answer(.instead(words)) } else { stage?.caption("") }
             return
@@ -214,7 +215,7 @@ public final class Conductor: AgentUI {
 
     private func isForUs(_ words: String, strict: Bool) async -> Bool {
         confidence = 1
-        if Shortcuts.match(words) != nil || Self.callsUs(words) { return true }
+        if Shortcuts.match(words) != nil || Self.callsUs(words) || Vocabulary.isLesson(words) { return true }
         guard let checker else { return true }
         // Without the local model there is nothing to ask, and everything goes to Claude. If it is only slow or has crashed, private talk must not slip through meanwhile.
         if !checker.isReady { _ = await checker.waitUntilReady(seconds: 12) }

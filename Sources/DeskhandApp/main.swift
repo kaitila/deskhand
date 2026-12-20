@@ -182,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
             approval.show(ApprovalView(question: "May I \(action.replacingOccurrences(of: "click button ", with: "press ").replacingOccurrences(of: "click menuitem ", with: "choose "))?") { [weak self] yes in self?.conductor.answer(yes ? .yes : .no) }, near: at, on: screen)
         } else { approval.orderOut(nil) }
         overlay.hud.holdReply = if case .asking = mood { true } else { false }
-        if case .asking(let q) = mood { overlay.hud.say(micOff == nil ? q : q + " Press ⌃⌥T to answer.", important: true) }
+        if case .asking(let q) = mood { overlay.hud.say(micOff != nil ? q + " Press ⌃⌥T to answer." : Vocabulary.isAboutSpelling(q) ? q + " Say the letters, or press ⌃⌥T to type it." : q, important: true) }
     }
     private func setTone() {
         overlay.tone = switch shownMood {
@@ -256,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Stage 
         for (t, v) in [("Cursor Speed: Deliberate", 0.5), ("Cursor Speed: Balanced", 0.22), ("Cursor Speed: Fast", 0.06)] { item(t, abs(overlay.pace - v) < 0.01) { [weak self] in self?.overlay.pace = v; UserDefaults.standard.set(v, forKey: "pace") } }
         item("Turn My Pointer into the Blob", Pointer.enabled) { [weak self] in Pointer.enabled.toggle(); if self?.overlay.isOn != true { Pointer.show() } }
         item("Things to Remember…") { if !FileManager.default.fileExists(atPath: Notes.file.path) { Notes.create() }; NSWorkspace.shared.open(Notes.file) }
+        item("Names and Terms…") { if !FileManager.default.fileExists(atPath: Vocabulary.file.path) { Vocabulary.create() }; NSWorkspace.shared.open(Vocabulary.file) }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Deskhand", action: #selector(NSApplication.terminate), keyEquivalent: "q")
     }
