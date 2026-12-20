@@ -3,11 +3,11 @@ import Foundation
 import Testing
 @testable import DeskhandCore
 
-private func element(_ kind: String, _ name: String, length: Int = 0, secure: Bool = false) -> Element {
-    Element(id: 0, kind: kind, name: name, value: nil, valueLength: length, frame: .zero, enabled: true, focused: false, secure: secure, role: "", ref: AXUIElementCreateSystemWide())
+private func element(_ kind: String, _ name: String, length: Int = 0, secure: Bool = false, at: CGRect = .zero) -> Element {
+    Element(id: 0, kind: kind, name: name, value: nil, valueLength: length, frame: at, enabled: true, focused: false, secure: secure, role: "", ref: AXUIElementCreateSystemWide())
 }
-private func judge(_ s: String, _ e: Element? = nil, focused: Element? = nil, app: String = "com.example.app") throws -> Verdict {
-    Safety.judge(try #require(try CommandParser.parse(s)), element: e, focused: focused, bundleID: app, appName: "App")
+private func judge(_ s: String, _ e: Element? = nil, focused: Element? = nil, app: String = "com.example.app", nearby: [Element] = [], title: String = "") throws -> Verdict {
+    Safety.judge(try #require(try CommandParser.parse(s)), element: e, focused: focused, bundleID: app, appName: "App", nearby: nearby, title: title)
 }
 private func asks(_ v: Verdict) -> Bool { if case .ask = v { true } else { false } }
 private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else { false } }
@@ -74,6 +74,30 @@ private func refuses(_ v: Verdict) -> Bool { if case .refuse = v { true } else {
         #expect(asks(try judge("press return", focused: element("textfield", "Total"))))
         #expect(asks(try judge("press cmd+return", focused: element("combobox", "To recipients"))), "this sends the mail")
         #expect(asks(try judge("press cmd+w", app: "com.apple.Terminal")))
+    }
+    @Test func returnInASearchFormNeedsNoPermission() throws {
+        // An accounting web page: criteria on top, a search button above them, results below.
+        func name(_ n: String, _ kind: String = "textfield") -> Element { element(kind, n, at: CGRect(x: 87, y: 339, width: 195, height: 20)) }
+        let find = element("button", "Hae liikekumppanit", at: CGRect(x: 87, y: 208, width: 131, height: 23)), pick = element("button", "Valitse liikekumppani", at: CGRect(x: 80, y: 447, width: 110, height: 20))
+        let pay = element("button", "Maksa lasku", at: CGRect(x: 87, y: 370, width: 110, height: 20)), far = element("button", "Maksa lasku", at: CGRect(x: 900, y: 800, width: 110, height: 20))
+        let header = element("button", "Search", at: CGRect(x: 1200, y: 10, width: 60, height: 20))
+        #expect(try judge("press return", focused: name("Nimi"), nearby: [find, pick]) == .allow)
+        #expect(try judge("press return", focused: name("Nimi"), nearby: [find, pick, far]) == .allow)
+        #expect(asks(try judge("press return", focused: name("Nimi"), nearby: [find, pay])), "a risky button is closer")
+        #expect(asks(try judge("press return", focused: name("Nimi"), nearby: [pick])), "nothing says it is a search")
+        #expect(asks(try judge("press return", focused: name("Nimi"), nearby: [header])), "a search button elsewhere on the page proves nothing")
+        #expect(asks(try judge("press return", focused: name("Kirjoita viesti"), nearby: [find])), "a chat box")
+        #expect(asks(try judge("press return", focused: name("Nimi", "textarea"), nearby: [find])))
+        #expect(asks(try judge("press cmd+return", focused: name("Nimi"), nearby: [find])))
+        #expect(asks(try judge("! press return", focused: name("Nimi"), nearby: [find])), "Claude can still ask")
+    }
+    @Test func returnInADocumentIsANewLine() throws {
+        let text = element("textarea", "Document content")
+        #expect(try judge("press return", focused: text, app: "com.apple.TextEdit") == .allow)
+        #expect(try judge("press return", focused: text, app: "com.google.Chrome", title: "Toimintakertomus - Google Docs") == .allow)
+        #expect(asks(try judge("press return", focused: element("button", "Share"), app: "com.google.Chrome", title: "Toimintakertomus - Google Docs")))
+        #expect(asks(try judge("press return", focused: text, app: "com.google.Chrome", title: "general - Slack")))
+        #expect(asks(try judge("press cmd+return", focused: text, app: "com.apple.TextEdit")))
     }
     @Test func deletingKeys() throws {
         #expect(asks(try judge("press cmd+delete")))

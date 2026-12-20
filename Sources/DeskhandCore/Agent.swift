@@ -291,8 +291,13 @@ public final class Agent: @unchecked Sendable {
         // Safety comes first, on the real control, every time.
         let app = t.pid.flatMap { NSRunningApplication(processIdentifier: $0) }
         var focused: Element?
-        if case .press = line.command, let pid = t.pid { focused = focusedElement(pid) }
-        var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app", written: written)
+        var around: Snapshot?
+        if case .press(let s) = line.command, let pid = t.pid {
+            focused = focusedElement(pid)
+            // What Return does depends on the form it is in, as it is now.
+            if KeyCombo(s)?.key == "return" { around = ScreenReader.read(pid: pid) }
+        }
+        var verdict = Safety.judge(line, element: element, focused: focused, bundleID: app?.bundleIdentifier ?? "", appName: app?.localizedName ?? "this app", written: written, nearby: around?.elements ?? [], title: around?.title ?? "")
         let description = Safety.describe(line.command, element)
         if verdict == .allow, await secondOpinion(line.command, element) { verdict = .ask(description) }
         if case .refuse = verdict {} else if !options.dryRun, line.command.acts {
@@ -412,7 +417,7 @@ public final class Agent: @unchecked Sendable {
         let role = v[0] as? String ?? "", sub = v[1] as? String ?? ""
         let name = [v[2], v[3], v[4]].lazy.compactMap { $0 as? String }.first { !$0.isEmpty } ?? "unnamed"
         return Element(id: -1, kind: sub == "AXSearchField" ? "searchfield" : ScreenReader.kinds[role] ?? "control", name: ScreenReader.clean(name, 120), value: nil,
-                       valueLength: 0, frame: .zero, enabled: true, focused: true, secure: sub == "AXSecureTextField", role: role, ref: f)
+                       valueLength: 0, frame: AX.frame(f) ?? .zero, enabled: true, focused: true, secure: sub == "AXSecureTextField", role: role, ref: f)
     }
 
     // MARK: The local model's two jobs here

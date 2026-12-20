@@ -37,6 +37,28 @@ public enum Safety {
     /// Return in one of these is a search, not a message.
     static let searchLike = try! NSRegularExpression(pattern: "search|address|url|find|filter|go to|location|look up|haku|sök|suche|recherche|buscar", options: .caseInsensitive)
 
+    /// A button that looks something up.
+    static let searchButton = try! NSRegularExpression(pattern: "^(search|find|filter|look up|apply filters?|hae|haku|etsi|suodata|sök|filtrera|suche|suchen|filtern|rechercher|filtrer|buscar|cerca|zoek|zoeken)\\b", options: .caseInsensitive)
+    /// Return in one of these sends what was written, whatever else is on the page.
+    static let messageLike = try! NSRegularExpression(pattern: "message|comment|reply|chat|sms|caption|tweet|happening|on your mind|prompt|\\bask\\b|viesti|komment|vasta(a|us)|nachricht|antwort|meddeland|\\bsvar|mensaje|messaggio|bericht", options: .caseInsensitive)
+    /// Places where Return starts a new line or goes to the next cell.
+    static let documents: Set<String> = ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages", "com.apple.iWork.Numbers", "com.apple.iWork.Keynote",
+                                         "com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"]
+    static let webDocument = try! NSRegularExpression(pattern: " [-–] Google (Docs|Sheets|Slides|Dokumentit|Taulukot|Dokument|Kalkylark)\\b", options: .caseInsensitive)
+
+    /// Return does what the form's button does. This is true only when that is clearly a search: such a button close to the field, and nothing risky closer.
+    static func returnSearches(_ field: Element, _ nearby: [Element]) -> Bool {
+        guard ["textfield", "combobox"].contains(field.kind), !matches(messageLike, field.name), field.frame.width > 0 else { return false }
+        func gap(_ e: Element) -> CGFloat {
+            let a = field.frame, b = e.frame
+            return hypot(max(0, a.minX - b.maxX, b.minX - a.maxX), max(0, a.minY - b.maxY, b.minY - a.maxY))
+        }
+        let pressable = nearby.filter { ["button", "menubutton", "link"].contains($0.kind) && $0.enabled }
+        let search = pressable.filter { $0.kind == "button" && matches(searchButton, $0.name) && !soundsRisky($0) }.map(gap).min() ?? .infinity
+        let risky = pressable.filter(soundsRisky).map(gap).min() ?? .infinity
+        return search < (field.name == "unnamed" ? 120 : 250) && search < risky
+    }
+
     static let shells: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
                                       "org.alacritty", "com.github.wez.wezterm", "com.apple.ScriptEditor2", "com.apple.Automator"]
     public static let ownBundleID = "dev.deskhand.app"
@@ -58,7 +80,7 @@ public enum Safety {
         return matches(risky, e.name) || riskyAlone.contains(Hands.tidy(e.name))
     }
 
-    public static func judge(_ line: ParsedLine, element: Element?, focused: Element?, bundleID: String, appName: String, written: Set<String> = []) -> Verdict {
+    public static func judge(_ line: ParsedLine, element: Element?, focused: Element?, bundleID: String, appName: String, written: Set<String> = [], nearby: [Element] = [], title: String = "") -> Verdict {
         let c = line.command
         guard c.acts else { return .allow }
         if bundleID == ownBundleID { return .refuse("Deskhand does not operate itself, so it can never approve its own actions") }
@@ -89,7 +111,8 @@ public enum Safety {
             let inText = focused?.isText ?? false
             if k.key == "return" {
                 let search = focused.map { $0.kind == "searchfield" || matches(searchLike, $0.name) || ["textfield", "combobox"].contains($0.kind) && matches(addressees, $0.name) } ?? false
-                if !search || k.flags.contains(.maskCommand) { reason = "press \(s)" + (focused.map { " in \($0.label)" } ?? "") + ", which may send or confirm something" }
+                let newLine = inText && (documents.contains(bundleID) || matches(webDocument, title))
+                if !search && !newLine && focused.map({ returnSearches($0, nearby) }) != true || k.flags.contains(.maskCommand) { reason = "press \(s)" + (focused.map { " in \($0.label)" } ?? "") + ", which may send or confirm something" }
             }
             if ["delete", "forwarddelete"].contains(k.key), !inText || k.flags.contains(.maskCommand) { reason = "press \(s), which may delete something" }
         case .open(let what):
